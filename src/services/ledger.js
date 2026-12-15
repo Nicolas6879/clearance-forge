@@ -146,25 +146,53 @@ export async function getOrCreateSitePqKeypair(secretStore = null, sqlClient = n
     throw new Error(`PQC_KEYSTORE_UNAVAILABLE: Unable to read Forge secret storage (${err?.message || "storage error"}).`);
   }
 
+  // Always cross-check against the SQL-anchored site key when Forge SQL is available!
+  const useSqlAnchor = Boolean(sqlClient || isForgeProductionRuntime());
+  let client = null;
+  let anchoredRow = null;
+  if (useSqlAnchor) {
+    await ensureSchema(sqlClient);
+    client = sqlClient || (await getForgeSql()).sql;
+    const anchoredRes = await client
+      .prepare("SELECT pqc_public_key, key_fingerprint FROM clearance_site_keys WHERE key_id = ? LIMIT 1")
+      .bindParams(SITE_KEY_ID)
+      .execute();
+    anchoredRow = anchoredRes?.rows?.[0] || null;
+  }
+
   if (secretKeyB64 && publicKeyB64) {
+    const fp = sha3Hex(publicKeyB64);
+    if (anchoredRow && anchoredRow.pqc_public_key !== publicKeyB64) {
+      throw new Error("PQC_KEYSTORE_INTEGRITY_MISMATCH: Secret store public key does not match SQL-anchored site key.");
+    }
+    if (useSqlAnchor && !anchoredRow) {
+      // Backfill SQL anchor for keys initialized prior to clearance_site_keys
+      await client
+        .prepare(
+          `INSERT INTO clearance_site_keys (key_id, pqc_algorithm, pqc_public_key, key_fingerprint, created_at)
+           VALUES (?, ?, ?, ?, ?)`
+        )
+        .bindParams(SITE_KEY_ID, PQC_ALGORITHM, publicKeyB64, fp, new Date().toISOString())
+        .execute()
+        .catch((err) => {
+          if (!isDuplicateKeyError(err)) throw err;
+        });
+    }
     return {
       algorithm: PQC_ALGORITHM,
       secretKeyB64,
       publicKeyB64,
-      keyFingerprint: sha3Hex(publicKeyB64)
+      keyFingerprint: fp
     };
   }
 
-  // Generate candidate keypair and anchor atomically in Forge SQL PRIMARY KEY table to prevent concurrent split-brain
+  // First-time key generation: INSERT INTO clearance_site_keys FIRST (PRIMARY KEY atomically elects
+  // exactly ONE winning worker) — NEVER overwrite secret storage before winning the SQL PRIMARY KEY!
   const candidate = generatePqSigningKeypair();
   const fingerprint = sha3Hex(candidate.publicKeyB64);
 
-  if (sqlClient || isForgeProductionRuntime()) {
-    await ensureSchema(sqlClient);
-    const client = sqlClient || (await getForgeSql()).sql;
+  if (useSqlAnchor) {
     try {
-      await store.setSecret(SK_KEY, candidate.secretKeyB64);
-      await store.set(PK_KEY, candidate.publicKeyB64);
       await client
         .prepare(
           `INSERT INTO clearance_site_keys (key_id, pqc_algorithm, pqc_public_key, key_fingerprint, created_at)
@@ -172,6 +200,10 @@ export async function getOrCreateSitePqKeypair(secretStore = null, sqlClient = n
         )
         .bindParams(SITE_KEY_ID, PQC_ALGORITHM, candidate.publicKeyB64, fingerprint, new Date().toISOString())
         .execute();
+
+      // Won the atomic PRIMARY KEY lock — safe to persist secret + public key in Forge encrypted storage
+      await store.setSecret(SK_KEY, candidate.secretKeyB64);
+      await store.set(PK_KEY, candidate.publicKeyB64);
       return {
         algorithm: PQC_ALGORITHM,
         secretKeyB64: candidate.secretKeyB64,
@@ -180,27 +212,30 @@ export async function getOrCreateSitePqKeypair(secretStore = null, sqlClient = n
       };
     } catch (err) {
       if (isDuplicateKeyError(err)) {
-        // Another concurrent worker anchored the site key first — load the authoritative anchored keypair!
-        const [anchoredRes, existingSk, existingPk] = await Promise.all([
-          client
-            .prepare("SELECT pqc_public_key, key_fingerprint FROM clearance_site_keys WHERE key_id = ? LIMIT 1")
-            .bindParams(SITE_KEY_ID)
-            .execute(),
-          store.getSecret(SK_KEY),
-          store.get(PK_KEY)
-        ]);
-        const anchoredPub = anchoredRes?.rows?.[0]?.pqc_public_key || existingPk;
-        if (!existingSk || !anchoredPub) {
-          throw new Error("PQC_KEYSTORE_CONFLICT: Anchored site key exists but secret key could not be loaded.");
+        // Concurrent worker won the PRIMARY KEY lock — wait briefly and read the winner's keypair!
+        for (let retry = 0; retry < 4; retry++) {
+          const [winnerRes, existingSk, existingPk] = await Promise.all([
+            client
+              .prepare("SELECT pqc_public_key, key_fingerprint FROM clearance_site_keys WHERE key_id = ? LIMIT 1")
+              .bindParams(SITE_KEY_ID)
+              .execute(),
+            store.getSecret(SK_KEY),
+            store.get(PK_KEY)
+          ]);
+          const anchoredPub = winnerRes?.rows?.[0]?.pqc_public_key;
+          if (existingSk && anchoredPub && existingPk === anchoredPub) {
+            return {
+              algorithm: PQC_ALGORITHM,
+              secretKeyB64: existingSk,
+              publicKeyB64: anchoredPub,
+              keyFingerprint: sha3Hex(anchoredPub)
+            };
+          }
+          await new Promise((r) => setTimeout(r, 80));
         }
-        return {
-          algorithm: PQC_ALGORITHM,
-          secretKeyB64: existingSk,
-          publicKeyB64: anchoredPub,
-          keyFingerprint: sha3Hex(anchoredPub)
-        };
+        throw new Error("PQC_KEYSTORE_CONFLICT: Anchored site key exists but winning secret key is not yet visible.");
       }
-      throw new Error(`PQC_KEYSTORE_UNAVAILABLE: Failed to persist ML-DSA-65 keypair (${err?.message || "unknown"}).`);
+      throw new Error(`PQC_KEYSTORE_UNAVAILABLE: Failed to anchor ML-DSA-65 keypair (${err?.message || "unknown"}).`);
     }
   }
 

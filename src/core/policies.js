@@ -192,54 +192,93 @@ export function evaluateSignalEvidence(text, signalRe, negatedOverrideRe = null,
   return { matched: false, negated: sawNegated, matchedClause: null };
 }
 
+const NEGATIVE_EMOJI_RE = /[👎❌🚫⛔❗]/u;
+
+// Strict WHITELIST of benign phrases allowed alongside an approval token.
+// Anything outside this whitelist (conditions, caveats, "once CI is green", "except CVE",
+// "sandbox only", "waiting on legal", "Sike", etc.) FAILS CLOSED (never returns APPROVED)!
+const ALLOWED_APPROVAL_FRAGMENTS = [
+  /\b(?:peer\s+reviewed|code\s+reviewed|security\s+reviewed|reviewed|checked|verified)\b/gi,
+  /\b(?:approved|lgtm|sign[- ]?off|signed\s+off|clearance\s+granted|aprobado|visto\s+bueno)\b/gi,
+  /\b(?:for|to)\s+(?:(?:production|prod)\s+(?:release|deployment|deploy)|production|prod|release|deployment|deploy|merge|ship|shipping|go[- ]?live)\b/gi,
+  /\b(?:production|prod)\s+(?:release|deployment|deploy)\b/gi,
+  /\b(?:with\s+|without\s+)?(?:no|zero)\s+(?:open\s+|remaining\s+|known\s+)?(?:blockers?|issues?|concerns?|objections?|problems?|regressions?|errors?|defects?|failures?)\b/gi,
+  /\bwithout\s+(?:any\s+)?(?:blockers?|issues?|concerns?|objections?|problems?|errors?)\b/gi,
+  /\bafter\s+(?:uat|qa|ci|regression|tests?|testing|verification)\s+(?:passed|verified|signed|green|completed)\b/gi,
+  /\b(?:all\s+)?(?:tests?|ci|qa|uat|regression|checks?)\s+(?:are\s+|is\s+)?(?:passing|passed|green|verified|signed|clean|ok|not\s+failing)\b/gi,
+  /\b(?:not\s+broken|ready\s+(?:to|for)\s+(?:ship|release|deploy|merge|production|prod)|ship\s+it|good\s+to\s+go|looks\s+good(?:\s+to\s+me)?)\b/gi,
+  /\b(?:by\s+(?:myself|security|qa|release\s+board|change\s+board|ciso))\b/gi,
+  /\b(?:initially|found|clean|great\s+work|nice\s+work|thanks|thank\s+you)\b/gi,
+  /\b(?:para\s+producci[oó]n|sin\s+(?:bloqueadores?|objeciones?|problemas?|errores?)|pruebas?\s+aprobadas?|listo\s+para\s+producci[oó]n)\b/gi,
+  /\b(?:and|y|con|with|ok|yes|si|sí)\b/gi
+];
+
 /**
- * Classifies a single Jira review comment as "APPROVED", "REJECTED", or "NEUTRAL"
- * using cross-clause negation awareness, question rejection, and benign-phrase normalization
- * (e.g. "Approved, no blockers" -> APPROVED; "Is this approved? Not yet." -> NEUTRAL;
- * "LGTM but tests are failing" -> REJECTED; "NOT approved. I reject..." -> REJECTED).
+ * STRICT WHITELIST review comment classifier ("APPROVED" | "REJECTED" | "NEUTRAL"):
+ * 1. Explicit rejection or negative emoji -> REJECTED.
+ * 2. Questions ("Is this approved?") -> NEUTRAL.
+ * 3. Must contain an affirmative approval token AND zero negative/conditional qualifiers.
+ * 4. After stripping strictly-whitelisted benign confirmation phrases, ZERO unapproved
+ *    qualifiers or caveats may remain! Any unknown trailing clause ("once CI is green",
+ *    "conditionally", "except the CVE", "waiting on legal", "sandbox only", "Sike", etc.)
+ *    NEVER approves — failing closed instead of relying on an incomplete blacklist.
  */
 export function classifyReviewComment(commentText) {
   const raw = String(commentText || "").trim();
   if (!raw) return "NEUTRAL";
 
-  // Normalize benign confirmation idioms ("no blockers", "zero issues") before negation scanning
+  // 0. Negative emoji immediately disqualifies approval
+  if (NEGATIVE_EMOJI_RE.test(raw)) return "REJECTED";
+
+  // Normalize benign confirmation idioms before checking explicit rejection
   const normalized = raw.replace(BENIGN_CLEAR_PHRASE_RE, " clear ");
 
   // 1. Explicit rejection anywhere in the comment immediately yields REJECTED
   if (REJECTION_SIGNAL_RE.test(normalized)) return "REJECTED";
 
-  // 2. Strict zero-condition & zero-negation guard across ALL clauses (after benign clear-phrase normalization!)
-  //    Catches "Approved. Not.", "Approved, blockers remain", "Approved if the DBA agrees",
-  //    "LGTM, hold the release", "Approved, untested", "Approved. Just kidding.", etc.
-  const contrastParts = normalized.split(CONTRAST_SPLIT_RE);
-  const negatedAfterContrast = contrastParts.slice(1).some((part) => CLAUSE_NEGATION_RE.test(part));
-  const rawClauses = normalized
-    .split(/[\r\n!;]+|(?<=[.?])\s+|\b(?:but|however|although|except|pero|sin embargo|aunque)\b/i)
+  // 2. Questions or conditional/failure markers can NEVER approve
+  const rawClauses = raw
+    .split(/[\r\n!;]+|(?<=[.?])\s+/i)
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
-  const anyNegatedClause = rawClauses.some((c) => CLAUSE_NEGATION_RE.test(c));
-  const hasConditionalOrFailure = CONDITIONAL_OR_FAILURE_RE.test(normalized) || negatedAfterContrast || anyNegatedClause;
 
-  let sawAffirmativeApproval = false;
-  let sawNegatedApproval = false;
-
+  let sawApprovalToken = false;
   for (const clause of rawClauses) {
     if (!APPROVAL_SIGNAL_RE.test(clause)) continue;
-    if (QUESTION_CLAUSE_RE.test(clause)) {
-      continue;
-    }
-    if (CLAUSE_NEGATION_RE.test(clause)) {
-      sawNegatedApproval = true;
-      continue;
-    }
-    sawAffirmativeApproval = true;
+    if (QUESTION_CLAUSE_RE.test(clause)) continue;
+    sawApprovalToken = true;
+  }
+  if (!sawApprovalToken) return "NEUTRAL";
+
+  // Any explicit conditional/failure/negation marker -> REJECTED
+  const contrastParts = normalized.split(CONTRAST_SPLIT_RE);
+  const negatedAfterContrast = contrastParts.slice(1).some((part) => CLAUSE_NEGATION_RE.test(part));
+  const anyNegatedClause = normalized
+    .split(/[\r\n.!?;]+/)
+    .some((c) => CLAUSE_NEGATION_RE.test(c));
+  if (CONDITIONAL_OR_FAILURE_RE.test(normalized) || negatedAfterContrast || anyNegatedClause) {
+    return "REJECTED";
   }
 
-  if (sawNegatedApproval) return "REJECTED";
-  if (hasConditionalOrFailure) {
-    return sawAffirmativeApproval ? "REJECTED" : "NEUTRAL";
+  // 3. WHITELIST CHECK: strip every strictly-allowed benign approval fragment from raw text.
+  //    If ANY unrecognized word/condition remains (e.g. "once CI is green", "(conditionally)",
+  //    "needs another review", "waiting on legal", "except the CVE", "sandbox only", "Sike"),
+  //    fail closed as REJECTED (never APPROVED)!
+  let residual = raw;
+  for (const pattern of ALLOWED_APPROVAL_FRAGMENTS) {
+    residual = residual.replace(pattern, " ");
   }
-  return sawAffirmativeApproval ? "APPROVED" : "NEUTRAL";
+  // Remove punctuation, standard positive emojis, and whitespace
+  residual = residual
+    .replace(/[✅👍🚀🎉.,:;!?&()[\]{}"'’\-–—/+]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (residual.length > 0) {
+    return "REJECTED";
+  }
+
+  return "APPROVED";
 }
 
 function isDoneStatus(statusName = "", statusCategory = "") {

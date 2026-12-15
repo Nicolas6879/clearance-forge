@@ -119,6 +119,27 @@ test("security/P0: negation-aware policy engine rejects 'NOT approved / I reject
   assert.equal(classifyReviewComment("Approved, tests are red"), "REJECTED");
   assert.equal(classifyReviewComment("Approved, issues remain"), "REJECTED");
   assert.equal(classifyReviewComment("Approved, haven't looked at the code"), "REJECTED");
+  // Strict whitelist regression: all 15 adversarial caveats/conditions MUST fail closed (never APPROVED!)
+  const whitelistBypasses = [
+    "Approved once CI is green",
+    "Approved (conditionally)",
+    "Aprobado con condiciones",
+    "Approved, needs another review",
+    "Approved, waiting on legal",
+    "Approved, will test later",
+    "Approved, tests flaky",
+    "Approved, coverage dropped",
+    "Approved, no blockers except the CVE",
+    "Approved, except the auth module",
+    "Approved, minus the migration",
+    "Approved, sandbox only",
+    "Approved, rolled back",
+    "Approved, no objections. Sike.",
+    "Approved 👎"
+  ];
+  for (const phrase of whitelistBypasses) {
+    assert.notEqual(classifyReviewComment(phrase), "APPROVED", `Whitelist MUST reject conditional/caveated comment: "${phrase}"`);
+  }
   assert.equal(classifyReviewComment("Approved, no blockers"), "APPROVED");
   assert.equal(classifyReviewComment("approved with no objections, tests are not failing"), "APPROVED");
   assert.equal(classifyReviewComment("LGTM, zero issues found — approved for production."), "APPROVED");

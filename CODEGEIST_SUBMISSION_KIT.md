@@ -17,6 +17,10 @@
 - **Forge App ID:** `ari:cloud:ecosystem::app/2bbf50aa-a1ea-4857-ba98-edeea3524e13`
 - **Runs on Atlassian Eligibility:** Officially verified eligible (`0` external egress URLs, `forge lint`: `0 errors, 0 warnings`)
 - **Live Atlassian Enterprise Demo Site:** `https://one-atlas-lsgu.atlassian.net` (Jira + Confluence + Rovo installed in `production`)
+- **Live Demo Project (`FIN` — Fintech Core):**
+  - Issues (`FIN-1` Blocked, `FIN-2` Self-Approved SoD, `FIN-3` Negation Guard, `FIN-4` 2-Human Approved 100/100 + ML-DSA-65 Sealed): `https://one-atlas-lsgu.atlassian.net/browse/FIN-4`
+  - **Clearance Command Center (Direct URL):** `https://one-atlas-lsgu.atlassian.net/jira/software/projects/FIN/apps/2bbf50aa-a1ea-4857-ba98-edeea3524e13/c98fd441-d871-4aef-8984-5bc8e85e8924`
+  - **Confluence Audit Dossiers Space (`FIN`):** `https://one-atlas-lsgu.atlassian.net/wiki/spaces/FIN`
 - **Developer Console (Enable 1-Click Share Link for Judges):** `https://developer.atlassian.com/console/myapps/2bbf50aa-a1ea-4857-ba98-edeea3524e13/manage/distribution`
 - **Public GitHub Repo:** `https://github.com/Nicolas6879/clearance-forge`
 

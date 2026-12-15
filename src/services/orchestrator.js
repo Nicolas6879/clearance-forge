@@ -509,5 +509,12 @@ export async function handlePostSealDriftEvent(
       : { labelAdded: false, commentPosted: false, deduplicated: true };
     return { checked: true, sealed: true, driftDetected: true, event: evt, jiraActions };
   }
-  return { checked: true, sealed: true, driftDetected: false };
+  // If the issue reverted back to its exact sealed evidence hash, automatically clear any stale drift label!
+  const hasStaleDriftLabel = (report.issueContext?.labels || []).some(
+    (l) => String(l).toLowerCase() === "clearance-drift-detected"
+  );
+  if (hasStaleDriftLabel) {
+    await markIssueSealedInJira(report.issueKey, forgeApi).catch(() => null);
+  }
+  return { checked: true, sealed: true, driftDetected: false, labelRestored: hasStaleDriftLabel };
 }

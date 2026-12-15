@@ -30,7 +30,14 @@ function verdictAppearance(verdict) {
   return "removed";
 }
 
-function ScoreLozenge({ score, minScore = 80 }) {
+function ScoreLozenge({ score, minScore = 80, verdict = "" }) {
+  if (verdict === "DRIFT_DETECTED_POST_SEAL") {
+    return (
+      <Lozenge appearance="removed" isBold>
+        RE-SEAL REQUIRED
+      </Lozenge>
+    );
+  }
   return (
     <Lozenge appearance={Number(score) >= Number(minScore) ? "success" : "removed"} isBold>
       {`${score}/100`}
@@ -258,7 +265,7 @@ function IssueClearancePanel({ issueKey }) {
               <Lozenge appearance={verdictAppearance(ev.effectiveVerdict)} isBold>
                 {ev.effectiveVerdict.replace(/_/g, " ")}
               </Lozenge>
-              <ScoreLozenge score={ev.score} minScore={ev.minApprovalScore} />
+              <ScoreLozenge score={ev.score} minScore={ev.minApprovalScore} verdict={ev.effectiveVerdict} />
             </Inline>
           )}
         </Inline>
@@ -451,7 +458,7 @@ function ProjectCommandCenter({ projectKey }) {
     cells: [
       { key: "key", content: <Strong>{i.issueKey}</Strong> },
       { key: "summary", content: <Text>{i.summary}</Text> },
-      { key: "score", content: <ScoreLozenge score={i.score} minScore={minScore} /> },
+      { key: "score", content: <ScoreLozenge score={i.score} minScore={minScore} verdict={i.verdict} /> },
       { key: "verdict", content: <Lozenge appearance={verdictAppearance(i.verdict)} isBold>{i.verdict.replace(/_/g, " ")}</Lozenge> },
       { key: "specs", content: <Text>{`${i.confluenceSpecsCount ?? 0} verified`}</Text> },
       { key: "seal", content: <Text>{i.sealHashShort ? `${i.sealHashShort}…` : "Unsealed"}</Text> }

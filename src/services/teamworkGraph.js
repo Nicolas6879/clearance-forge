@@ -88,11 +88,11 @@ export async function queryTeamworkGraphForIssue(
     ? (String(userAccountId).startsWith("ari:") ? String(userAccountId) : `ari:cloud:identity::user/${userAccountId}`)
     : null;
 
-  // Official 2026 Atlassian Teamwork Graph schema:
-  // - JiraWorkItem exposes `id`, `key`, `summary` (NOT `title`!)
-  // - ConfluencePage exposes `id`, `title`, `webUrl`
+  // Official 2026 Atlassian Teamwork Graph rules:
+  // 1. Operation name MUST match `[company]_[operation]` (company >= 3 chars, operation >= 4 chars)
+  // 2. JiraWorkItem exposes `id`, `key`, `summary` (NOT `title`); ConfluencePage exposes `id`, `title`, `webUrl`
   const curatedRecentRichQuery = `
-    query ClearanceTwgRecentRich($userId: ID!) {
+    query nglabs_recentWork($userId: ID!) {
       atlassianUserRecentlyViewed(userId: $userId, since: "P7D", first: 20) {
         edges {
           node {
@@ -114,7 +114,7 @@ export async function queryTeamworkGraphForIssue(
   `;
 
   const curatedRecentSafeQuery = `
-    query ClearanceTwgRecentSafe($userId: ID!) {
+    query nglabs_recentSafe($userId: ID!) {
       atlassianUserRecentlyViewed(userId: $userId, since: "P7D", first: 20) {
         edges {
           node {
@@ -134,7 +134,7 @@ export async function queryTeamworkGraphForIssue(
   `;
 
   const curatedAssignedQuery = `
-    query ClearanceTwgAssignedWork($userId: ID!) {
+    query nglabs_assignedWork($userId: ID!) {
       atlassianUserAssignedJiraWorkItems(userId: $userId, first: 15) {
         edges {
           node {
@@ -147,7 +147,7 @@ export async function queryTeamworkGraphForIssue(
   `;
 
   const curatedMinimalQuery = `
-    query ClearanceTwgMinimal($userId: ID!) {
+    query nglabs_recentMinimal($userId: ID!) {
       atlassianUserRecentlyViewed(userId: $userId, since: "P7D", first: 20) {
         edges {
           node {
@@ -158,9 +158,9 @@ export async function queryTeamworkGraphForIssue(
     }
   `;
 
-  const execTwg = async (client, route, query, variables) => {
+  const execTwg = async (client, route, query, variables, operationName) => {
     if (typeof client.requestTeamworkGraph === "function") {
-      return client.requestTeamworkGraph(query, variables);
+      return client.requestTeamworkGraph(query, variables, operationName);
     }
     if (typeof client.requestGraph === "function") {
       return client.requestGraph(query, variables);
@@ -169,7 +169,7 @@ export async function queryTeamworkGraphForIssue(
       return client.requestAtlassian(route`/gateway/api/graphql/twg`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({ query, ...(variables ? { variables } : {}) })
+        body: JSON.stringify({ query, operationName, ...(variables ? { variables } : {}) })
       });
     }
     return null;
@@ -180,10 +180,10 @@ export async function queryTeamworkGraphForIssue(
 
     const attempts = userAri
       ? [
-          { name: "atlassianUserRecentlyViewed", query: curatedRecentRichQuery, vars: { userId: userAri } },
-          { name: "atlassianUserRecentlyViewed_safe", query: curatedRecentSafeQuery, vars: { userId: userAri } },
-          { name: "atlassianUserAssignedJiraWorkItems", query: curatedAssignedQuery, vars: { userId: userAri } },
-          { name: "atlassianUserRecentlyViewed_min", query: curatedMinimalQuery, vars: { userId: userAri } }
+          { name: "atlassianUserRecentlyViewed", opName: "nglabs_recentWork", query: curatedRecentRichQuery, vars: { userId: userAri } },
+          { name: "atlassianUserRecentlyViewed_safe", opName: "nglabs_recentSafe", query: curatedRecentSafeQuery, vars: { userId: userAri } },
+          { name: "atlassianUserAssignedJiraWorkItems", opName: "nglabs_assignedWork", query: curatedAssignedQuery, vars: { userId: userAri } },
+          { name: "atlassianUserRecentlyViewed_min", opName: "nglabs_recentMinimal", query: curatedMinimalQuery, vars: { userId: userAri } }
         ]
       : [];
 
@@ -194,7 +194,7 @@ export async function queryTeamworkGraphForIssue(
     const errorLog = [];
 
     for (const att of attempts) {
-      const attemptRes = await execTwg(client, route, att.query, att.vars);
+      const attemptRes = await execTwg(client, route, att.query, att.vars, att.opName);
       if (!attemptRes) continue;
       res = attemptRes;
       if (!attemptRes.ok) {
