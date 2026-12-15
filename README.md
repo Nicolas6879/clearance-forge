@@ -52,7 +52,7 @@ Teams still audit releases manually in spreadsheets—and when someone quietly e
 | **`CTRL-05`** | QA / UAT / CI / IQ-OQ-PQ Validation Test Evidence | HealthTech HIPAA/FDA Hard Gate |
 | **`CTRL-06`** | Explicit Risk & Regulatory Scope Classification | Scored Control |
 
-> Any failing **Hard Gate** caps the score at `<= 64` and forces verdict **`BLOCKED`**—preventing cosmetic controls from ever bypassing mandatory compliance rules. Sealing a `BLOCKED` change is rejected unless an executive provides a written waiver rationale (`>= 10` characters), recorded explicitly as `WAIVER_SEALED` in the immutable SHA-256 ledger.
+> Any failing **Hard Gate** caps the score at `<= 64` (transparently displaying raw vs. capped score) and forces verdict **`BLOCKED`**—preventing cosmetic controls from ever bypassing mandatory compliance rules. Sealing a `BLOCKED` change is rejected unless an executive provides a written exception rationale (`>= 10` characters), permanently stamped in the quantum-safe ledger as **`NON_COMPLIANT_EXCEPTION`** (amber warning, never green approval).
 
 ---
 
@@ -76,7 +76,7 @@ Run the complete test suite + manifest compliance harness + 6 regulated industry
 npm run verify
 ```
 
-- `npm test` — Deterministic unit & integration test suite (`12/12` passing across `tests/policies_and_crypto.test.js` + `tests/orchestrator_and_sql.test.js`) covering all 3 policy packs, Separation of Duties, `SHA3-256` hash chains, real NIST FIPS 204 `ML-DSA-65` signature generation/verification + 1-bit forgery detection, Post-Seal Drift, Teamwork Graph fallback, and Confluence XHTML XSS escaping.
+- `npm test` — Deterministic unit & integration test suite (`15/15` passing across `tests/policies_and_crypto.test.js` + `tests/orchestrator_and_sql.test.js`) covering all 3 policy packs, Separation of Duties, `SHA3-256` hash chains, real NIST FIPS 204 `ML-DSA-65` signature generation/verification + 1-bit forgery detection, canonical Jira ADF Post-Seal Drift + legacy-seal compatibility, Forge SQL `executeDDL` guard, dossier self-validation immunity, idempotent Confluence dossier versioning, and Confluence XHTML XSS escaping.
 - `npm run harness:manifest` — Validates all `13/13` Codegeist 2026 flagship checks (`app.rovo`, `rovo:agent`, `rovo:skill` + `SKILL.md`, `rovo:mcp`, `sql`, `read:graph:*`, zero external egress, standalone `package.json`).
 - `npm run harness:scenarios` — Executes `6/6` realistic Fintech / HealthTech / ISO-27001 / `ML-DSA-65` Forgery / Post-Seal Drift end-to-end scenarios.
 
