@@ -22,6 +22,7 @@ import {
   fetchCurrentUserLabel,
   fetchProjectIssueKeys,
   listConfluenceSpaces,
+  markIssueSealedInJira,
   publishConfluenceDossier
 } from "./teamworkGraph.js";
 
@@ -222,7 +223,11 @@ export async function sealIssueAttestation(
     secretStore
   );
 
-  const ledger = await getProjectLedger(projectKey, sqlClient, secretStore);
+  // Remove any stale clearance-drift-detected label and mark issue as clearance-sealed
+  const [, ledger] = await Promise.all([
+    markIssueSealedInJira(report.issueKey, forgeApi),
+    getProjectLedger(projectKey, sqlClient, secretStore)
+  ]);
 
   return {
     ok: true,
@@ -453,11 +458,9 @@ export async function validateReleaseTransition(
         errorMessage: `CLEARANCE Gate BLOCKED transition on ${cleanKey}: sealed record #${report.latestAttestation.seq_num ?? report.latestAttestation.id} is a NON_COMPLIANT_EXCEPTION. Resolve failed hard gates for a compliant APPROVED seal (or enable admin exception releases in project policy).`
       };
     }
-    return {
-      result: true,
-      sealHash: report.latestAttestation.seal_hash,
-      verdict: sealedVerdict
-    };
+    // Forge jira:workflowValidator strictly requires ONLY `{ result: boolean, errorMessage?: string }` —
+    // extra keys cause Jira to reject the transition with "unexpected response format"!
+    return { result: true };
   } catch (err) {
     return {
       result: false,
@@ -482,27 +485,28 @@ export async function handlePostSealDriftEvent(
     useApp: true
   });
   if (report.drift.driftDetected) {
-    const [evt, jiraActions] = await Promise.all([
-      recordDriftEvent(
-        {
-          issueKey: report.issueKey,
-          projectKey: report.projectKey,
-          sealedEvidenceHash: report.drift.sealedEvidenceHash,
-          currentEvidenceHash: report.drift.currentEvidenceHash
-        },
-        sqlClient
-      ),
-      applyDriftActionToJira(
-        {
-          issueKey: report.issueKey,
-          sealedEvidenceHash: report.drift.sealedEvidenceHash,
-          currentEvidenceHash: report.drift.currentEvidenceHash,
-          existingLabels: report.issueContext?.labels || [],
-          existingComments: report.issueContext?.comments || []
-        },
-        forgeApi
-      )
-    ]);
+    // Atomically deduplicate concurrent Jira webhook firings via UNIQUE(issue_key, sealed_evidence_hash, current_evidence_hash)
+    const evt = await recordDriftEvent(
+      {
+        issueKey: report.issueKey,
+        projectKey: report.projectKey,
+        sealedEvidenceHash: report.drift.sealedEvidenceHash,
+        currentEvidenceHash: report.drift.currentEvidenceHash
+      },
+      sqlClient
+    );
+    const jiraActions = evt.inserted
+      ? await applyDriftActionToJira(
+          {
+            issueKey: report.issueKey,
+            sealedEvidenceHash: report.drift.sealedEvidenceHash,
+            currentEvidenceHash: report.drift.currentEvidenceHash,
+            existingLabels: report.issueContext?.labels || [],
+            existingComments: report.issueContext?.comments || []
+          },
+          forgeApi
+        )
+      : { labelAdded: false, commentPosted: false, deduplicated: true };
     return { checked: true, sealed: true, driftDetected: true, event: evt, jiraActions };
   }
   return { checked: true, sealed: true, driftDetected: false };

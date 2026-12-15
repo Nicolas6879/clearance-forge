@@ -62,13 +62,14 @@ CREATE TABLE IF NOT EXISTS clearance_project_policies_v2 (
 `;
 
 export const DDL_DRIFT_EVENTS = `
-CREATE TABLE IF NOT EXISTS clearance_drift_events (
+CREATE TABLE IF NOT EXISTS clearance_drift_events_v2 (
   id INT PRIMARY KEY AUTO_INCREMENT,
   issue_key VARCHAR(64) NOT NULL,
   project_key VARCHAR(32) NOT NULL,
   sealed_evidence_hash CHAR(64) NOT NULL,
   current_evidence_hash CHAR(64) NOT NULL,
-  detected_at VARCHAR(40) NOT NULL
+  detected_at VARCHAR(40) NOT NULL,
+  UNIQUE KEY uq_drift_issue_hashes (issue_key, sealed_evidence_hash, current_evidence_hash)
 );
 `;
 
@@ -508,21 +509,28 @@ export async function recordDriftEvent(
   await ensureSchema(sqlClient);
   const client = sqlClient || (await getForgeSql()).sql;
   const detectedAt = new Date().toISOString();
-  await client
-    .prepare(
-      `INSERT INTO clearance_drift_events
-        (issue_key, project_key, sealed_evidence_hash, current_evidence_hash, detected_at)
-       VALUES (?, ?, ?, ?, ?)`
-    )
-    .bindParams(
-      String(issueKey).toUpperCase(),
-      String(projectKey).toUpperCase(),
-      sealedEvidenceHash,
-      currentEvidenceHash,
-      detectedAt
-    )
-    .execute();
-  return { issueKey, projectKey, sealedEvidenceHash, currentEvidenceHash, detectedAt };
+  try {
+    await client
+      .prepare(
+        `INSERT INTO clearance_drift_events_v2
+          (issue_key, project_key, sealed_evidence_hash, current_evidence_hash, detected_at)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .bindParams(
+        String(issueKey).toUpperCase(),
+        String(projectKey).toUpperCase(),
+        sealedEvidenceHash,
+        currentEvidenceHash,
+        detectedAt
+      )
+      .execute();
+    return { inserted: true, issueKey, projectKey, sealedEvidenceHash, currentEvidenceHash, detectedAt };
+  } catch (err) {
+    if (isDuplicateKeyError(err)) {
+      return { inserted: false, deduplicated: true, issueKey, projectKey, sealedEvidenceHash, currentEvidenceHash, detectedAt };
+    }
+    throw err;
+  }
 }
 
 export async function attachDossierToLatestAttestation(issueKey, pageId, pageUrl, sqlClient = null) {

@@ -108,6 +108,17 @@ test("security/P0: negation-aware policy engine rejects 'NOT approved / I reject
   assert.equal(classifyReviewComment("LGTM, but I haven't tested it"), "REJECTED");
   assert.equal(classifyReviewComment("Approved. Actually, wait, revert."), "REJECTED");
   assert.equal(classifyReviewComment("Aprobado, pero las pruebas fallan"), "REJECTED");
+  assert.equal(classifyReviewComment("Approved - blocked by security review"), "REJECTED");
+  assert.equal(classifyReviewComment("Approved, blockers remain"), "REJECTED");
+  assert.equal(classifyReviewComment("Approved. Not."), "REJECTED");
+  assert.equal(classifyReviewComment("Approved. Just kidding."), "REJECTED");
+  assert.equal(classifyReviewComment("LGTM, hold the release"), "REJECTED");
+  assert.equal(classifyReviewComment("Approved after fixing the SQL injection"), "REJECTED");
+  assert.equal(classifyReviewComment("Approved if the DBA agrees"), "REJECTED");
+  assert.equal(classifyReviewComment("Approved, untested"), "REJECTED");
+  assert.equal(classifyReviewComment("Approved, tests are red"), "REJECTED");
+  assert.equal(classifyReviewComment("Approved, issues remain"), "REJECTED");
+  assert.equal(classifyReviewComment("Approved, haven't looked at the code"), "REJECTED");
   assert.equal(classifyReviewComment("Approved, no blockers"), "APPROVED");
   assert.equal(classifyReviewComment("approved with no objections, tests are not failing"), "APPROVED");
   assert.equal(classifyReviewComment("LGTM, zero issues found — approved for production."), "APPROVED");

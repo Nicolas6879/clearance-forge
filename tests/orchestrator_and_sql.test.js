@@ -132,8 +132,13 @@ function createMockSql() {
             }
             return { rows: [] };
           }
-          if (q.startsWith("INSERT INTO CLEARANCE_DRIFT_EVENTS")) {
+          if (q.startsWith("INSERT INTO CLEARANCE_DRIFT_EVENTS_V2")) {
             const [issue_key, project_key, sealed_evidence_hash, current_evidence_hash, detected_at] = params;
+            if (driftEvents.some((d) => d.issue_key === issue_key && d.sealed_evidence_hash === sealed_evidence_hash && d.current_evidence_hash === current_evidence_hash)) {
+              const err = new Error(`Duplicate entry '${issue_key}-${current_evidence_hash}' for key 'uq_drift_issue_hashes'`);
+              err.code = "ER_DUP_ENTRY";
+              throw err;
+            }
             driftEvents.push({
               id: nextDriftId++,
               issue_key, project_key, sealed_evidence_hash, current_evidence_hash, detected_at
@@ -459,9 +464,10 @@ test("orchestrator: full end-to-end seal -> sequential ledger -> workflow valida
   assert.equal(sealed1.chainIntegrity.valid, true);
 
   // 2b. Workflow validator ALLOWS intact APPROVED FIN-10 even after status changes to Done
+  //     AND strictly conforms to Forge's `{ result: true }` schema (no extra properties!)
   db["FIN-10"].raw.fields.status = { name: "Done", statusCategory: { key: "done" } };
   const gateApproved = await validateReleaseTransition("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
-  assert.equal(gateApproved.result, true);
+  assert.deepEqual(gateApproved, { result: true }, "Forge jira:workflowValidator MUST return strictly { result: true } with zero extra keys");
 
   // 3. BLOCKED FIN-11 rejects garbage waiver "aaaaaaaaaa"
   const junkAttempt = await sealIssueAttestation("FIN-11", {
@@ -503,12 +509,16 @@ test("orchestrator: full end-to-end seal -> sequential ledger -> workflow valida
   assert.equal(pub2.dossier.updated, true);
   assert.equal(pub2.dossier.version, 2);
 
-  // 6. Mutate FIN-10 fixVersion after sealing -> BOTH trigger AND UI panel detect DRIFT_DETECTED_POST_SEAL!
+  // 6. Mutate FIN-10 fixVersion after sealing -> BOTH trigger AND UI panel detect DRIFT_DETECTED_POST_SEAL,
+  //    AND firing 2 concurrent drift webhooks posts ONLY 1 Jira drift comment (zero duplicates)!
   db["FIN-10"].raw.fields.fixVersions = [{ name: "v2.5.0-unreviewed" }];
-  const driftRes = await handlePostSealDriftEvent("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
-  assert.equal(driftRes.driftDetected, true);
-  assert.equal(driftRes.jiraActions.labelAdded, true);
-  assert.equal(driftRes.jiraActions.commentPosted, true);
+  const [driftRes1, driftRes2] = await Promise.all([
+    handlePostSealDriftEvent("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql }),
+    handlePostSealDriftEvent("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql })
+  ]);
+  assert.equal(driftRes1.driftDetected, true);
+  assert.equal(driftRes2.driftDetected, true);
+  assert.equal(forgeApi._created.driftCommentsPosted.length, 1, "Concurrent drift webhooks MUST post exactly 1 Jira alert comment");
 
   const postDriftUi = await evaluateIssueWithLedger("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
   assert.equal(postDriftUi.evaluation.effectiveVerdict, "DRIFT_DETECTED_POST_SEAL");

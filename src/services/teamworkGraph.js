@@ -88,13 +88,42 @@ export async function queryTeamworkGraphForIssue(
     ? (String(userAccountId).startsWith("ari:") ? String(userAccountId) : `ari:cloud:identity::user/${userAccountId}`)
     : null;
 
-  const curatedUserWorkQuery = `
-    query ClearanceTwgRecentWork($userId: ID!) {
+  // Official 2026 Atlassian Teamwork Graph schema:
+  // - JiraWorkItem exposes `id`, `key`, `summary` (NOT `title`!)
+  // - ConfluencePage exposes `id`, `title`, `webUrl`
+  const curatedRecentRichQuery = `
+    query ClearanceTwgRecentRich($userId: ID!) {
       atlassianUserRecentlyViewed(userId: $userId, since: "P7D", first: 20) {
         edges {
           node {
             __typename
             ... on JiraWorkItem {
+              id
+              key
+              summary
+            }
+            ... on ConfluencePage {
+              id
+              title
+              webUrl
+            }
+          }
+        }
+      }
+    }
+  `;
+
+  const curatedRecentSafeQuery = `
+    query ClearanceTwgRecentSafe($userId: ID!) {
+      atlassianUserRecentlyViewed(userId: $userId, since: "P7D", first: 20) {
+        edges {
+          node {
+            __typename
+            ... on JiraWorkItem {
+              id
+              summary
+            }
+            ... on ConfluencePage {
               id
               title
             }
@@ -110,20 +139,19 @@ export async function queryTeamworkGraphForIssue(
         edges {
           node {
             id
-            title
+            summary
           }
         }
       }
     }
   `;
 
-  const curatedTeamsQuery = `
-    query ClearanceTwgTeams {
-      atlassianTeams(first: 10) {
+  const curatedMinimalQuery = `
+    query ClearanceTwgMinimal($userId: ID!) {
+      atlassianUserRecentlyViewed(userId: $userId, since: "P7D", first: 20) {
         edges {
           node {
-            id
-            displayName
+            __typename
           }
         }
       }
@@ -150,13 +178,14 @@ export async function queryTeamworkGraphForIssue(
   try {
     const { client, route } = await resolveClientAndRoute(forgeApi, { useApp: false });
 
-    const attempts = [
-      ...(userAri ? [
-        { name: "atlassianUserRecentlyViewed", query: curatedUserWorkQuery, vars: { userId: userAri } },
-        { name: "atlassianUserAssignedJiraWorkItems", query: curatedAssignedQuery, vars: { userId: userAri } }
-      ] : []),
-      { name: "atlassianTeams", query: curatedTeamsQuery, vars: null }
-    ];
+    const attempts = userAri
+      ? [
+          { name: "atlassianUserRecentlyViewed", query: curatedRecentRichQuery, vars: { userId: userAri } },
+          { name: "atlassianUserRecentlyViewed_safe", query: curatedRecentSafeQuery, vars: { userId: userAri } },
+          { name: "atlassianUserAssignedJiraWorkItems", query: curatedAssignedQuery, vars: { userId: userAri } },
+          { name: "atlassianUserRecentlyViewed_min", query: curatedMinimalQuery, vars: { userId: userAri } }
+        ]
+      : [];
 
     let res = null;
     let body = null;
@@ -182,7 +211,7 @@ export async function queryTeamworkGraphForIssue(
       }
       body = attemptBody;
       gqlErrors = attemptErrors;
-      errorLog.push(`${att.name}:${String(attemptErrors[0]?.message || "GraphQL error").slice(0, 90)}`);
+      errorLog.push(`${att.name}:${String(attemptErrors[0]?.message || "GraphQL error").slice(0, 110)}`);
     }
 
     if (!res) {
@@ -201,7 +230,6 @@ export async function queryTeamworkGraphForIssue(
 
     const recentEdges = body?.data?.atlassianUserRecentlyViewed?.edges || [];
     const assignedEdges = body?.data?.atlassianUserAssignedJiraWorkItems?.edges || [];
-    const teamEdges = body?.data?.atlassianTeams?.edges || [];
 
     const confluencePages = [];
     const relatedIssues = [];
@@ -209,20 +237,20 @@ export async function queryTeamworkGraphForIssue(
     for (const edge of recentEdges) {
       const n = edge?.node;
       if (!n) continue;
-      if (n.__typename === "ConfluencePage" && n.title) {
-        const numericId = extractConfluencePageId(n.id || "");
+      if (n.__typename === "ConfluencePage") {
+        const numericId = extractConfluencePageId(n.webUrl || "") || extractConfluencePageId(n.id || "");
         confluencePages.push({
           id: numericId || String(n.id || ""),
           pageId: numericId,
-          title: n.title,
-          url: "",
+          title: n.title || `Confluence Page ${numericId || ""}`.trim(),
+          url: n.webUrl || "",
           source: "teamwork_graph_twg"
         });
-      } else if ((n.__typename === "JiraWorkItem" || !n.__typename) && n.title) {
+      } else if (n.__typename === "JiraWorkItem" || !n.__typename) {
         relatedIssues.push({
           id: String(n.id || ""),
           key: String(n.key || n.id || ""),
-          summary: n.title,
+          summary: n.summary || n.title || n.__typename || "JiraWorkItem",
           relation: "twg_recent_context",
           status: "Linked",
           source: "teamwork_graph_twg"
@@ -232,32 +260,27 @@ export async function queryTeamworkGraphForIssue(
 
     for (const edge of assignedEdges) {
       const n = edge?.node;
-      if (!n?.title) continue;
+      if (!n) continue;
       relatedIssues.push({
         id: String(n.id || ""),
         key: String(n.key || n.id || ""),
-        summary: n.title,
+        summary: n.summary || n.title || "Assigned JiraWorkItem",
         relation: "twg_assigned_context",
         status: "Linked",
         source: "teamwork_graph_twg"
       });
     }
 
-    const teams = teamEdges
-      .map((e) => e?.node)
-      .filter((t) => t && t.displayName)
-      .map((t) => ({ id: String(t.id || ""), displayName: t.displayName }));
-
-    const rawNodesCount = confluencePages.length + relatedIssues.length + teams.length;
+    const rawNodesCount = confluencePages.length + relatedIssues.length;
 
     if (gqlErrors.length > 0) {
-      const summaryErr = errorLog.join(" | ").slice(0, 220);
+      const summaryErr = errorLog.join(" | ").slice(0, 260);
       console.warn("[CLEARANCE TWG] GraphQL error:", summaryErr);
       return {
         status: rawNodesCount > 0 ? "twg_partial_error" : "twg_graphql_error",
         confluencePages,
         relatedIssues,
-        teams,
+        teams: [],
         rawNodesCount,
         errorMessage: summaryErr
       };
@@ -268,7 +291,7 @@ export async function queryTeamworkGraphForIssue(
       queryType: winningQueryType || "atlassianUserRecentlyViewed",
       confluencePages,
       relatedIssues,
-      teams,
+      teams: [],
       rawNodesCount,
       errorMessage: null
     };
@@ -601,6 +624,27 @@ export async function fetchCurrentUserLabel(accountId, forgeApi = null) {
     return name ? `${name} [${id}]`.slice(0, 128) : id;
   } catch {
     return id;
+  }
+}
+
+/**
+ * Clears stale `clearance-drift-detected` label and applies `clearance-sealed` upon fresh sealing.
+ */
+export async function markIssueSealedInJira(issueKey, forgeApi = null) {
+  try {
+    const { client, route } = await resolveClientAndRoute(forgeApi, { useApp: true });
+    const res = await client.requestJira(route`/rest/api/3/issue/${issueKey}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        update: {
+          labels: [{ remove: "clearance-drift-detected" }, { add: "clearance-sealed" }]
+        }
+      })
+    });
+    return { updated: Boolean(res?.ok) };
+  } catch {
+    return { updated: false };
   }
 }
 

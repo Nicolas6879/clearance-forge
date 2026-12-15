@@ -109,7 +109,7 @@ export function resolvePolicyPack(packId) {
 
 const APPROVAL_SIGNAL_RE = /\b(approved|lgtm|sign[- ]?off|signed off|clearance granted|peer reviewed|qa passed|verified for release|aprobado|visto bueno)\b/i;
 const REJECTION_SIGNAL_RE = /\b(reject(?:ed|s|ing)?|not approved|unapproved|disapproved|denied|deny|do not (?:ship|merge|release|approve)|changes requested|block(?:ed|ing)? release|rechazad[oa]|rechazo|no aprobado)\b/i;
-const CONDITIONAL_OR_FAILURE_RE = /\b(not yet|not ready|hold off|hold on|needs? work|wait until|still broken|tests? (?:are |is )?fail(?:ing|ed|s)?|ci (?:is )?(?:red|fail(?:ing|ed|s)?)|pending (?:qa|review|security|tests?|sign[- ]?off|approval)|cannot approve|can['’]?t approve|(?:rollback|backout|spec|sop|plan|tests?|qa|uat|evidence)\s+(?:is|are)?\s*(?:missing|absent|incomplete|unavailable|broken|failing|needed|required)|(?:haven['’]?t|have\s+not|didn['’]?t|did\s+not)\s+(?:tested|verified|reviewed|checked|run|validated)|actually,?\s*wait|wait,?\s*(?:revert|stop|hold)|please\s+revert|\brevert\b\s*\.?$|todav[ií]a no|a[uú]n no|(?:las\s+)?pruebas?\s+(?:fallan|fallando|fallaron|no\s+pasan|no\s+pasaron)|(?:falta|faltan)\s+(?:el\s+|la\s+|los\s+)?(?:rollback|plan|pruebas?|spec|aprobaci[oó]n))\b/i;
+const CONDITIONAL_OR_FAILURE_RE = /\b(not yet|not ready|hold(?:\s+off|\s+on|\s+the\s+release)?|needs? work|wait(?:\s+until|\s*,|\s+a|\s*$)|still broken|broken|blocked|blockers?|issues?\s+remain|problems?\s+remain|concerns?\s+remain|untested|tests?\s+(?:are\s+|is\s+)?(?:red|fail(?:ing|ed|s)?)|ci\s+(?:is\s+)?(?:red|fail(?:ing|ed|s)?)|pending|cannot|can['’]?t|if\b|unless\b|until\b|assuming\b|provided\b|after\s+fixing|after\s+resolving|before\s+(?:shipping|merging|releasing)|(?:rollback|backout|spec|sop|plan|tests?|qa|uat|evidence)\s+(?:is|are)?\s*(?:missing|absent|incomplete|unavailable|needed|required)|(?:haven['’]?t|have\s+not|didn['’]?t|did\s+not)\s+\w+|actually,?\s*wait|just\s+kidding|kidding|joking|\bjk\b|sarcasm|nevermind|never\s+mind|nope|nah|please\s+revert|\brevert\b\s*\.?$|sql\s+injection|vulnerability|todav[ií]a no|a[uú]n no|solo\s+si|hasta\s+que|(?:las\s+)?pruebas?\s+(?:fallan|fallando|fallaron|no\s+pasan|no\s+pasaron)|sin\s+probar|bloquead[oa]|(?:falta|faltan)\s+(?:el\s+|la\s+|los\s+)?(?:rollback|plan|pruebas?|spec|aprobaci[oó]n))\b/i;
 const QUESTION_CLAUSE_RE = /\?\s*$|^(?:is|was|has|have|are|were|can|could|should|would|did|does|do|will|anybody|anyone|alguien)\b/i;
 const BENIGN_CLEAR_PHRASE_RE = /\b(no\s+(?:open\s+|remaining\s+)?(?:blockers?|issues?|concerns?|objections?|problems?|regressions?|errors?|defects?|failures?)|zero\s+(?:open\s+)?(?:blockers?|issues?|errors?|regressions?|failures?)|without\s+(?:any\s+)?(?:issues?|errors?|blockers?|objections?)|tests?\s+(?:are\s+|is\s+)?not\s+fail(?:ing|ed)|not\s+broken|sin\s+(?:objeciones?|bloqueadores?|problemas?|errores?))\b/gi;
 const CONTRAST_SPLIT_RE = /\b(?:but|however|although|except|pero|sin embargo|aunque)\b/i;
@@ -208,17 +208,17 @@ export function classifyReviewComment(commentText) {
   // 1. Explicit rejection anywhere in the comment immediately yields REJECTED
   if (REJECTION_SIGNAL_RE.test(normalized)) return "REJECTED";
 
-  // 2. Check for cross-clause qualifiers/failures ("LGTM but tests are failing", "Approved, however rollback is missing",
-  //    "LGTM, but I haven't tested it", "Approved. Actually, wait, revert.", "Aprobado, pero las pruebas fallan")
+  // 2. Strict zero-condition & zero-negation guard across ALL clauses (after benign clear-phrase normalization!)
+  //    Catches "Approved. Not.", "Approved, blockers remain", "Approved if the DBA agrees",
+  //    "LGTM, hold the release", "Approved, untested", "Approved. Just kidding.", etc.
   const contrastParts = normalized.split(CONTRAST_SPLIT_RE);
   const negatedAfterContrast = contrastParts.slice(1).some((part) => CLAUSE_NEGATION_RE.test(part));
-  const hasConditionalOrFailure = CONDITIONAL_OR_FAILURE_RE.test(normalized) || negatedAfterContrast;
-
-  // Split preserving trailing '?' so questions ("Is this approved?") are never misread as approvals
   const rawClauses = normalized
-    .split(/[\r\n!;]+|(?<=[.?])\s+|\b(?:but|however|although|except)\b/i)
+    .split(/[\r\n!;]+|(?<=[.?])\s+|\b(?:but|however|although|except|pero|sin embargo|aunque)\b/i)
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
+  const anyNegatedClause = rawClauses.some((c) => CLAUSE_NEGATION_RE.test(c));
+  const hasConditionalOrFailure = CONDITIONAL_OR_FAILURE_RE.test(normalized) || negatedAfterContrast || anyNegatedClause;
 
   let sawAffirmativeApproval = false;
   let sawNegatedApproval = false;
@@ -226,7 +226,6 @@ export function classifyReviewComment(commentText) {
   for (const clause of rawClauses) {
     if (!APPROVAL_SIGNAL_RE.test(clause)) continue;
     if (QUESTION_CLAUSE_RE.test(clause)) {
-      // A question asking whether something is approved is NEVER an approval
       continue;
     }
     if (CLAUSE_NEGATION_RE.test(clause)) {
@@ -238,7 +237,6 @@ export function classifyReviewComment(commentText) {
 
   if (sawNegatedApproval) return "REJECTED";
   if (hasConditionalOrFailure) {
-    // e.g. "LGTM but tests are failing" -> REJECTED; "Is this approved? Not yet." -> NEUTRAL
     return sawAffirmativeApproval ? "REJECTED" : "NEUTRAL";
   }
   return sawAffirmativeApproval ? "APPROVED" : "NEUTRAL";
