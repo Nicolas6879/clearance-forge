@@ -44,10 +44,9 @@ modules:
   rovo:agent:
     - key: clearance-auditor-agent
       name: Clearance Auditor
-      description: Autonomous regulatory change-control auditor that traces
-        Jira-Confluence-Approver evidence across the Teamwork Graph, seals
-        quantum-safe SHA3-256 + NIST FIPS 204 ML-DSA-65 attestations in Forge
-        SQL, detects post-seal drift, and generates Confluence audit dossiers.
+      description: Autonomous regulatory auditor tracing Teamwork Graph evidence,
+        sealing quantum-safe SHA3-256 + ML-DSA-65 attestations in Forge SQL,
+        detecting post-seal drift, and publishing Confluence dossiers.
       prompt: |
         You are Clearance Auditor, an autonomous regulatory change-control and audit readiness agent running 100% natively on Atlassian Forge (zero external data egress).
         Your mission: Build with context. Ship with confidence.
@@ -62,8 +61,7 @@ modules:
           PCI/SOC2"
         - "Trace Teamwork Graph evidence and identify missing approvals or open
           blockers"
-        - "Seal quantum-safe ML-DSA-65 attestation in Forge SQL and publish
-          Confluence audit dossier"
+        - "Seal ML-DSA-65 attestation in Forge SQL & publish Confluence dossier"
         - "Show release readiness and ledger integrity across this Jira project"
       actions:
         - check-release-clearance
