@@ -14,7 +14,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Run unit & integration tests
+          cache: npm
+      - name: Install dependencies (clean lockfile)
+        run: npm ci --no-audit --no-fund
+      - name: Run unit & integration tests (incl. NIST FIPS 204 ML-DSA-65)
         run: npm test
       - name: Run Codegeist 2026 manifest & flagship harness
         run: npm run harness:manifest

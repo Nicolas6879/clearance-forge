@@ -17,7 +17,7 @@
 - **Forge App ID:** `ari:cloud:ecosystem::app/2bbf50aa-a1ea-4857-ba98-edeea3524e13`
 - **Runs on Atlassian Eligibility:** Officially verified eligible (`0` external egress URLs, `forge lint`: `0 errors, 0 warnings`)
 - **Live Atlassian Enterprise Demo Site:** `https://one-atlas-lsgu.atlassian.net` (Jira + Confluence + Rovo installed)
-- **Developer Console (Enable 1-Click Share Link for Judges):** `https://developer.atlassian.com/console/myapps/2bbf50aa-a1ea-4857-ba98-edeea3524e13/distribution`
+- **Developer Console (Enable 1-Click Share Link for Judges):** `https://developer.atlassian.com/console/myapps/2bbf50aa-a1ea-4857-ba98-edeea3524e13/manage/distribution`
 - **Public GitHub Repo:** `https://github.com/Nicolas6879/clearance-forge`
 
 ---

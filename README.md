@@ -4,6 +4,7 @@
 
 # CLEARANCE — Autonomous Regulatory Change-Control & Audit Readiness Engine for Atlassian Forge
 
+[![CI — CLEARANCE Forge Verification](https://github.com/Nicolas6879/clearance-forge/actions/workflows/ci.yml/badge.svg)](https://github.com/Nicolas6879/clearance-forge/actions/workflows/ci.yml)
 [![Codegeist 2026](https://img.shields.io/badge/Codegeist%202026-Specialized%20Industries-059669)](https://codegeist2026.devpost.com)
 [![Runs on Atlassian](https://img.shields.io/badge/Runs%20on%20Atlassian-Zero%20External%20Egress-0B1215)](./manifest.yml)
 [![Teamwork Graph](https://img.shields.io/badge/Teamwork%20Graph-%2Fgraphql%2Ftwg-0284C7)](./src/services/teamworkGraph.js)
