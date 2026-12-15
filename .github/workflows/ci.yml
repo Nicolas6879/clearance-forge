@@ -1,0 +1,22 @@
+name: CI — CLEARANCE Forge Verification
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run unit & integration tests
+        run: npm test
+      - name: Run Codegeist 2026 manifest & flagship harness
+        run: npm run harness:manifest
+      - name: Run regulated industry audit scenarios harness
+        run: npm run harness:scenarios

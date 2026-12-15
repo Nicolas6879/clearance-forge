@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 110" width="460" height="110" role="img" aria-label="CLEARANCE Logo">
+  <defs>
+    <linearGradient id="cl-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B1215"/>
+      <stop offset="100%" stop-color="#132229"/>
+    </linearGradient>
+    <linearGradient id="cl-em" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <linearGradient id="cl-line" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+  </defs>
+  <!-- Signature Emblem: Hexagonal Cryptographic Release Seal with 3-Node Teamwork Graph Gate -->
+  <rect x="8" y="10" width="90" height="90" rx="20" fill="url(#cl-bg)" stroke="#1E353F" stroke-width="2"/>
+  <polygon points="53,21 81,37 81,73 53,89 25,73 25,37" fill="none" stroke="url(#cl-line)" stroke-width="2.6" stroke-linejoin="round"/>
+  <!-- 3 Teamwork Graph Nodes (Jira, Confluence, Approver) converging to verified center gate -->
+  <line x1="35" y1="43" x2="53" y2="57" stroke="#34D399" stroke-width="2.4" stroke-linecap="round"/>
+  <line x1="71" y1="43" x2="53" y2="57" stroke="#38BDF8" stroke-width="2.4" stroke-linecap="round"/>
+  <line x1="53" y1="57" x2="53" y2="76" stroke="#10B981" stroke-width="2.6" stroke-linecap="round"/>
+  <circle cx="35" cy="43" r="4.5" fill="#34D399"/>
+  <circle cx="71" cy="43" r="4.5" fill="#38BDF8"/>
+  <circle cx="53" cy="76" r="4.5" fill="#F8FAFC"/>
+  <!-- Central Verified Seal Check -->
+  <circle cx="53" cy="56" r="10.5" fill="url(#cl-em)"/>
+  <path d="M48.5 56 L51.8 59.3 L58 52.5" fill="none" stroke="#0B1215" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Wordmark -->
+  <text x="116" y="54" font-family="'Space Grotesk', 'Segoe UI', Arial, sans-serif" font-size="34" font-weight="700" letter-spacing="-0.03em" fill="#0F172A">CLEAR<tspan fill="#059669">ANCE</tspan></text>
+  <text x="118" y="76" font-family="'JetBrains Mono', Consolas, monospace" font-size="11.5" font-weight="600" letter-spacing="0.09em" fill="#475569">REGULATORY CHANGE-CONTROL · FORGE</text>
+  <rect x="118" y="84" width="290" height="3" rx="1.5" fill="url(#cl-line)" opacity="0.65"/>
+</svg>

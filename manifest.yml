@@ -1,0 +1,219 @@
+app:
+  id: ari:cloud:ecosystem::app/00000000-0000-0000-0000-000000000000
+  runtime:
+    name: nodejs22.x
+  rovo:
+    tag: clearance
+    description: "Autonomous regulatory change-control, Teamwork Graph traceability, SHA-256 Forge SQL audit gates, and Confluence dossier automation for regulated teams"
+    keywords:
+      - compliance
+      - audit
+      - change-control
+      - teamwork-graph
+      - release-gate
+      - soc2
+      - hipaa
+      - pci-dss
+
+modules:
+  jira:issuePanel:
+    - key: clearance-issue-panel
+      resource: main-ui
+      resolver:
+        function: ui-resolver
+      render: native
+      title: Clearance Readiness Gate
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+
+  jira:projectPage:
+    - key: clearance-project-page
+      resource: main-ui
+      resolver:
+        function: ui-resolver
+      render: native
+      title: Clearance Command Center
+
+  sql:
+    - key: main
+      engine: mysql
+
+  trigger:
+    - key: clearance-post-seal-drift-trigger
+      function: drift-trigger-fn
+      events:
+        - avi:jira:updated:issue
+
+  rovo:agent:
+    - key: clearance-auditor-agent
+      name: Clearance Auditor
+      description: Autonomous regulatory change-control auditor that traces Jira-Confluence-Approver evidence across the Teamwork Graph, seals tamper-evident SHA-256 attestations in Forge SQL, detects post-seal drift, and generates Confluence audit dossiers.
+      prompt: |
+        You are Clearance Auditor, an autonomous regulatory change-control and audit readiness agent running 100% natively on Atlassian Forge (zero external data egress).
+        Your mission: Build with context. Ship with confidence.
+        You help regulated teams in Fintech (PCI-DSS / SOC2), HealthTech (HIPAA / FDA 21 CFR Part 11), and ISO-27001 Operations verify that every Jira change has complete, traceable organizational evidence before release.
+        Operating Rules:
+        1. Always ground every answer in live tool outputs (check-release-clearance, trace-context-graph, record-audit-attestation, generate-compliance-dossier, list-project-readiness). Never guess ticket status, approvals, or linked Confluence pages.
+        2. Clearly report Verdict (APPROVED, CONDITIONAL, BLOCKED, or DRIFT_DETECTED_POST_SEAL), Clearance Score (0-100), Policy Pack, Teamwork Graph coverage, failing hard gates (CTRL-01 to CTRL-06), exact remediation steps, and the latest Forge SQL SHA-256 seal hash.
+        3. Never seal a BLOCKED change unless the user explicitly provides a written waiver rationale of at least 10 characters.
+        4. Keep responses concise, executive-ready, and structured with clear checklists.
+      conversationStarters:
+        - "Evaluate regulatory clearance for this Jira change under Fintech PCI/SOC2"
+        - "Trace Teamwork Graph evidence and identify missing approvals or open blockers"
+        - "Seal SHA-256 compliance attestation in Forge SQL and publish Confluence audit dossier"
+        - "Show release readiness and ledger integrity across this Jira project"
+      actions:
+        - check-release-clearance
+        - trace-context-graph
+        - record-audit-attestation
+        - generate-compliance-dossier
+        - list-project-readiness
+
+  rovo:skill:
+    - key: clearance-audit-skill
+      name: Regulatory Change Clearance Auditor
+      description: Verify Jira-Confluence-Approver traceability in the Teamwork Graph, enforce Separation of Duties, seal SHA-256 Forge SQL attestations, and publish Confluence audit dossiers.
+      source:
+        dir: skills/clearance-audit-skill
+      dependencies:
+        tools:
+          - check-release-clearance
+          - trace-context-graph
+          - record-audit-attestation
+          - generate-compliance-dossier
+          - list-project-readiness
+
+  rovo:mcp:
+    - key: clearance-mcp-server
+      name: Clearance Regulatory Gate MCP
+      tools:
+        - check-release-clearance
+        - trace-context-graph
+        - record-audit-attestation
+        - generate-compliance-dossier
+        - list-project-readiness
+
+  action:
+    - key: check-release-clearance
+      name: Check Release Clearance
+      function: action-check-clearance
+      actionVerb: GET
+      description: Evaluate a Jira issue's regulatory readiness score (0-100), Separation of Duties, Teamwork Graph links, blockers, and post-seal drift under a compliance policy pack (FINTECH_PCI_SOC2, HEALTHTECH_HIPAA_FDA, ISO27001_CHANGE_CONTROL).
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: Jira issue key to audit (e.g. FIN-42 or MED-108)
+        policyPack:
+          title: Compliance Policy Pack
+          type: string
+          required: false
+          description: Optional industry policy pack (FINTECH_PCI_SOC2, HEALTHTECH_HIPAA_FDA, ISO27001_CHANGE_CONTROL)
+
+    - key: trace-context-graph
+      name: Trace Teamwork Context Graph
+      function: action-trace-graph
+      actionVerb: GET
+      description: Traverse the Atlassian Teamwork Graph (/graphql/twg) and Jira/Confluence links for a Jira issue to map connected specifications, SOPs, owners, approvers, and blocking dependencies.
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: Jira issue key whose connected organizational graph should be traced
+
+    - key: record-audit-attestation
+      name: Record SHA-256 Audit Attestation
+      function: action-record-attestation
+      actionVerb: CREATE
+      description: Compute a deterministic SHA-256 evidence fingerprint for a Jira issue and append an immutable, hash-chained compliance attestation record into Forge SQL. Blocks sealing if mandatory hard gates fail unless explicit waiver justification is provided.
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: Jira issue key to seal in the Forge SQL audit ledger
+        policyPack:
+          title: Compliance Policy Pack
+          type: string
+          required: false
+          description: Policy pack applied (FINTECH_PCI_SOC2, HEALTHTECH_HIPAA_FDA, ISO27001_CHANGE_CONTROL)
+        rationale:
+          title: Attestation Rationale
+          type: string
+          required: false
+          description: Auditor note or waiver justification stored in the immutable ledger
+
+    - key: generate-compliance-dossier
+      name: Generate Confluence Audit Dossier
+      function: action-generate-dossier
+      actionVerb: CREATE
+      description: Publish a structured, auditor-ready regulatory Change-Control Dossier page to Confluence with full Teamwork Graph links, 6-control scorecard, Separation of Duties proof, and Forge SQL SHA-256 seal hash.
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: Jira issue key to document in Confluence
+        spaceKey:
+          title: Confluence Space Key
+          type: string
+          required: false
+          description: Optional Confluence space key (defaults to first accessible compliance/project space)
+        policyPack:
+          title: Compliance Policy Pack
+          type: string
+          required: false
+          description: Policy pack to document in the dossier
+
+    - key: list-project-readiness
+      name: List Project Release Readiness
+      function: action-list-readiness
+      actionVerb: GET
+      description: Audit active issues in a Jira project, verify Forge SQL SHA-256 ledger chain integrity, and return a prioritized readiness summary showing APPROVED, CONDITIONAL, BLOCKED, and DRIFT_DETECTED changes.
+      inputs:
+        projectKey:
+          title: Jira Project Key
+          type: string
+          required: true
+          description: Jira project key (e.g. FIN, MED, OPS)
+        policyPack:
+          title: Compliance Policy Pack
+          type: string
+          required: false
+          description: Policy pack to evaluate against (defaults to project saved policy or FINTECH_PCI_SOC2)
+
+  function:
+    - key: ui-resolver
+      handler: index.resolverHandler
+    - key: drift-trigger-fn
+      handler: index.driftTriggerHandler
+    - key: action-check-clearance
+      handler: index.checkReleaseClearanceAction
+    - key: action-trace-graph
+      handler: index.traceContextGraphAction
+    - key: action-record-attestation
+      handler: index.recordAuditAttestationAction
+    - key: action-generate-dossier
+      handler: index.generateComplianceDossierAction
+    - key: action-list-readiness
+      handler: index.listProjectReadinessAction
+
+resources:
+  - key: main-ui
+    path: src/frontend/index.jsx
+
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - read:jira-user
+    - read:confluence-content.all
+    - read:confluence-space.summary
+    - write:confluence-content
+    - storage:app
+    - read:graph:user:atlassian
+    - read:graph:team:atlassian
+    - read:graph:issue:jira
+    - read:graph:project:jira
+    - read:graph:page:confluence

@@ -1,0 +1,402 @@
+import React, { useCallback, useEffect, useState } from "react";
+import ForgeReconciler, {
+  Badge,
+  Box,
+  Button,
+  ButtonGroup,
+  DynamicTable,
+  Heading,
+  Inline,
+  Link,
+  Lozenge,
+  SectionMessage,
+  Select,
+  Spinner,
+  Stack,
+  Strong,
+  Text,
+  Textfield
+} from "@forge/react";
+import { invoke, view } from "@forge/bridge";
+
+const POLICY_OPTIONS = [
+  { label: "Fintech · PCI-DSS v4.0 & SOC2 Type II", value: "FINTECH_PCI_SOC2" },
+  { label: "HealthTech · HIPAA & FDA 21 CFR Part 11", value: "HEALTHTECH_HIPAA_FDA" },
+  { label: "Regulated Ops · ISO/IEC 27001:2022 A.8.32", value: "ISO27001_CHANGE_CONTROL" }
+];
+
+function verdictAppearance(verdict) {
+  if (verdict === "APPROVED" || verdict === "SEAL_INTACT") return "success";
+  if (verdict === "CONDITIONAL" || verdict === "WAIVER_SEALED") return "moved";
+  return "removed";
+}
+
+function IssueClearancePanel({ issueKey }) {
+  const [policyPack, setPolicyPack] = useState("FINTECH_PCI_SOC2");
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [rationale, setRationale] = useState("");
+  const [banner, setBanner] = useState(null);
+
+  const loadAudit = useCallback(async (packOverride = null) => {
+    setLoading(true);
+    setBanner(null);
+    const res = await invoke("getIssueClearance", {
+      issueKey,
+      policyPack: packOverride || policyPack
+    });
+    if (res?.ok) {
+      setData(res);
+      setPolicyPack(res.evaluation.policyPack);
+    } else {
+      setBanner({ type: "error", title: "Audit failed", body: res?.error || "Unable to evaluate issue." });
+    }
+    setLoading(false);
+  }, [issueKey, policyPack]);
+
+  useEffect(() => {
+    loadAudit();
+  }, [issueKey]);
+
+  const handlePolicyChange = (opt) => {
+    const next = opt?.value || "FINTECH_PCI_SOC2";
+    setPolicyPack(next);
+    loadAudit(next);
+  };
+
+  const handleSeal = async () => {
+    setBusy(true);
+    setBanner(null);
+    const res = await invoke("sealAttestation", { issueKey, policyPack, rationale });
+    if (res?.ok) {
+      setBanner({
+        type: "success",
+        title: "SHA-256 Attestation Sealed in Forge SQL",
+        body: `Chain seal ${res.attestation.seal_hash.slice(0, 16)}… recorded (${res.chainIntegrity.checkedCount} verified ledger records).`
+      });
+      setRationale("");
+      await loadAudit(policyPack);
+    } else {
+      setBanner({ type: "warning", title: "Release Gate Blocked Sealing", body: res?.error || "Hard gate failure." });
+    }
+    setBusy(false);
+  };
+
+  const handlePublishDossier = async () => {
+    setBusy(true);
+    setBanner(null);
+    const res = await invoke("publishDossier", { issueKey, policyPack });
+    if (res?.ok) {
+      setBanner({
+        type: "success",
+        title: "Confluence Audit Dossier Published",
+        body: `Created "${res.dossier.title}" in space ${res.dossier.spaceKey} and linked back to ${issueKey}.`,
+        url: res.dossier.url
+      });
+      await loadAudit(policyPack);
+    } else {
+      setBanner({ type: "error", title: "Dossier Publish Failed", body: res?.error || "Could not create Confluence page." });
+    }
+    setBusy(false);
+  };
+
+  if (loading && !data) {
+    return (
+      <Box padding="space.200">
+        <Inline space="space.100" alignBlock="center">
+          <Spinner size="small" />
+          <Text>Evaluating Teamwork Graph traceability &amp; Forge SQL ledger for {issueKey}…</Text>
+        </Inline>
+      </Box>
+    );
+  }
+
+  const ev = data?.evaluation;
+  const drift = data?.drift;
+
+  const head = {
+    cells: [
+      { key: "code", content: "Control" },
+      { key: "title", content: "Requirement" },
+      { key: "status", content: "Result" },
+      { key: "evidence", content: "Verified Evidence" }
+    ]
+  };
+
+  const rows = (ev?.controls || []).map((c) => ({
+    key: c.id,
+    cells: [
+      { key: "code", content: <Strong>{c.code}</Strong> },
+      { key: "title", content: <Text>{c.title}{c.hardGate ? " (Hard Gate)" : ""}</Text> },
+      {
+        key: "status",
+        content: <Lozenge appearance={c.passed ? "success" : "removed"}>{c.passed ? `PASS (${c.earned}/${c.weight})` : "FAIL"}</Lozenge>
+      },
+      { key: "evidence", content: <Text>{c.evidence}</Text> }
+    ]
+  }));
+
+  return (
+    <Box padding="space.150">
+      <Stack space="space.200">
+        <Inline spread="space-between" alignBlock="center">
+          <Stack space="space.050">
+            <Heading as="h3">CLEARANCE · Regulatory Change-Control Gate</Heading>
+            <Text>100% Runs on Atlassian · Teamwork Graph + Forge SQL SHA-256 Ledger + Rovo MCP</Text>
+          </Stack>
+          {ev && (
+            <Inline space="space.100" alignBlock="center">
+              <Lozenge appearance={verdictAppearance(ev.effectiveVerdict)} isBold>
+                {ev.effectiveVerdict.replace(/_/g, " ")}
+              </Lozenge>
+              <Badge appearance={ev.score >= ev.minApprovalScore ? "added" : "important"}>
+                {ev.score}/100
+              </Badge>
+            </Inline>
+          )}
+        </Inline>
+
+        {drift?.driftDetected && (
+          <SectionMessage title="Post-Seal Evidence Drift Detected" appearance="warning">
+            <Text>
+              This issue changed after its last Forge SQL SHA-256 attestation ({drift.sealedEvidenceHash?.slice(0, 12)}… → {drift.currentEvidenceHash?.slice(0, 12)}…). Re-verify controls and seal a fresh attestation before release.
+            </Text>
+          </SectionMessage>
+        )}
+
+        {banner && (
+          <SectionMessage title={banner.title} appearance={banner.type}>
+            <Text>{banner.body}</Text>
+            {banner.url && <Link href={banner.url} openNewTab>Open Confluence Audit Dossier →</Link>}
+          </SectionMessage>
+        )}
+
+        <Inline space="space.200" alignBlock="end">
+          <Box>
+            <Text><Strong>Industry Policy Pack</Strong></Text>
+            <Select
+              options={POLICY_OPTIONS}
+              value={POLICY_OPTIONS.find((o) => o.value === policyPack) || POLICY_OPTIONS[0]}
+              onChange={handlePolicyChange}
+            />
+          </Box>
+          <Button appearance="subtle" isDisabled={loading || busy} onClick={() => loadAudit(policyPack)}>
+            Re-Scan Graph
+          </Button>
+        </Inline>
+
+        {ev && (
+          <SectionMessage
+            title={`Teamwork Graph Context (${ev.graphSummary.twgNodesCount} nodes · ${ev.graphSummary.confluencePagesCount} Confluence specs · ${ev.graphSummary.linkedIssuesCount} Jira links)`}
+            appearance="information"
+          >
+            <Text>
+              Evidence Fingerprint (SHA-256): <Strong>{data.evidenceHash?.slice(0, 20)}…</Strong>
+              {data.latestAttestation
+                ? ` · Last Sealed: ${data.latestAttestation.verdict} (${data.latestAttestation.seal_hash?.slice(0, 12)}…)`
+                : " · Status: Unsealed"}
+            </Text>
+          </SectionMessage>
+        )}
+
+        <DynamicTable head={head} rows={rows} />
+
+        {ev?.remediations?.length > 0 && (
+          <SectionMessage title="Required Actions to Unlock Release Clearance" appearance="error">
+            <Stack space="space.050">
+              {ev.remediations.map((r, i) => (
+                <Text key={i}>• {r}</Text>
+              ))}
+            </Stack>
+          </SectionMessage>
+        )}
+
+        <Stack space="space.100">
+          <Textfield
+            name="rationale"
+            placeholder="Attestation note (required >=10 chars for executive waiver if BLOCKED)..."
+            value={rationale}
+            onChange={(e) => setRationale(e.target.value)}
+          />
+          <ButtonGroup>
+            <Button appearance="primary" isDisabled={busy} onClick={handleSeal}>
+              Seal SHA-256 Attestation (Forge SQL)
+            </Button>
+            <Button appearance="default" isDisabled={busy} onClick={handlePublishDossier}>
+              Publish Confluence Audit Dossier
+            </Button>
+          </ButtonGroup>
+        </Stack>
+      </Stack>
+    </Box>
+  );
+}
+
+function ProjectCommandCenter({ projectKey }) {
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState(null);
+
+  const loadProject = useCallback(async (packOverride = null) => {
+    setLoading(true);
+    const res = await invoke("getProjectReadiness", {
+      projectKey,
+      policyPack: packOverride
+    });
+    if (res?.ok) setData(res);
+    else setNotice({ type: "error", title: "Dashboard error", body: res?.error || "Failed to load project readiness." });
+    setLoading(false);
+  }, [projectKey]);
+
+  useEffect(() => {
+    loadProject();
+  }, [projectKey]);
+
+  const handleSavePolicy = async (opt) => {
+    const nextPack = opt?.value;
+    if (!nextPack) return;
+    setSaving(true);
+    const res = await invoke("saveProjectPolicy", { projectKey, policyPack: nextPack });
+    if (res?.ok) {
+      setNotice({ type: "success", title: "Project Policy Saved in Forge SQL", body: `Active policy for ${projectKey}: ${res.saved.policyName}` });
+      await loadProject(nextPack);
+    }
+    setSaving(false);
+  };
+
+  if (loading && !data) {
+    return (
+      <Box padding="space.300">
+        <Inline space="space.100" alignBlock="center">
+          <Spinner size="medium" />
+          <Text>Auditing {projectKey} releases &amp; verifying Forge SQL SHA-256 ledger integrity…</Text>
+        </Inline>
+      </Box>
+    );
+  }
+
+  const issueHead = {
+    cells: [
+      { key: "key", content: "Issue" },
+      { key: "summary", content: "Summary" },
+      { key: "score", content: "Score" },
+      { key: "verdict", content: "Clearance Gate" },
+      { key: "specs", content: "Confluence Specs" },
+      { key: "seal", content: "Forge SQL Seal" }
+    ]
+  };
+
+  const issueRows = (data?.issues || []).map((i) => ({
+    key: i.issueKey,
+    cells: [
+      { key: "key", content: <Strong>{i.issueKey}</Strong> },
+      { key: "summary", content: <Text>{i.summary}</Text> },
+      { key: "score", content: <Badge appearance={i.score >= 80 ? "added" : "important"}>{i.score}/100</Badge> },
+      { key: "verdict", content: <Lozenge appearance={verdictAppearance(i.verdict)} isBold>{i.verdict.replace(/_/g, " ")}</Lozenge> },
+      { key: "specs", content: <Text>{i.confluenceSpecsCount ?? 0} linked</Text> },
+      { key: "seal", content: <Text>{i.sealHashShort ? `${i.sealHashShort}…` : "Unsealed"}</Text> }
+    ]
+  }));
+
+  const ledgerHead = {
+    cells: [
+      { key: "id", content: "#" },
+      { key: "issue", content: "Issue" },
+      { key: "verdict", content: "Sealed Verdict" },
+      { key: "score", content: "Score" },
+      { key: "hash", content: "Chain Seal SHA-256" },
+      { key: "at", content: "Attested (UTC)" }
+    ]
+  };
+
+  const ledgerRows = (data?.recentAttestations || []).map((a) => ({
+    key: String(a.id || a.seal_hash),
+    cells: [
+      { key: "id", content: <Text>#{a.id ?? "-"}</Text> },
+      { key: "issue", content: <Strong>{a.issue_key}</Strong> },
+      { key: "verdict", content: <Lozenge appearance={verdictAppearance(a.verdict)}>{a.verdict}</Lozenge> },
+      { key: "score", content: <Text>{a.score}/100</Text> },
+      { key: "hash", content: <Text>{String(a.seal_hash || "").slice(0, 18)}…</Text> },
+      { key: "at", content: <Text>{a.attested_at}</Text> }
+    ]
+  }));
+
+  const chainOk = data?.chainIntegrity?.valid !== false;
+
+  return (
+    <Box padding="space.300">
+      <Stack space="space.300">
+        <Inline spread="space-between" alignBlock="center">
+          <Stack space="space.050">
+            <Heading as="h1">CLEARANCE Command Center · {projectKey}</Heading>
+            <Text>Autonomous Regulatory Change-Control · Teamwork Graph + Forge SQL + Rovo Agent &amp; MCP</Text>
+          </Stack>
+          <Button appearance="primary" isDisabled={loading || saving} onClick={() => loadProject()}>
+            Refresh Project Audit
+          </Button>
+        </Inline>
+
+        <SectionMessage
+          title={chainOk ? `Forge SQL SHA-256 Audit Ledger Integrity: VERIFIED (${data?.chainIntegrity?.checkedCount || 0} records)` : "WARNING: Forge SQL Ledger Integrity Mismatch!"}
+          appearance={chainOk ? "success" : "error"}
+        >
+          <Text>
+            Active Policy: <Strong>{data?.policyName}</Strong> · Approved: <Strong>{data?.counts?.approved || 0}</Strong> · Conditional: <Strong>{data?.counts?.conditional || 0}</Strong> · Blocked: <Strong>{data?.counts?.blocked || 0}</Strong> · Post-Seal Drift: <Strong>{data?.counts?.driftDetected || 0}</Strong>
+          </Text>
+        </SectionMessage>
+
+        {notice && (
+          <SectionMessage title={notice.title} appearance={notice.type}>
+            <Text>{notice.body}</Text>
+          </SectionMessage>
+        )}
+
+        <Box>
+          <Text><Strong>Default Regulated Industry Policy Pack (Stored in Forge SQL)</Strong></Text>
+          <Select
+            options={POLICY_OPTIONS}
+            value={POLICY_OPTIONS.find((o) => o.value === data?.policyPack) || POLICY_OPTIONS[0]}
+            onChange={handleSavePolicy}
+            isDisabled={saving}
+          />
+        </Box>
+
+        <Heading as="h2">Active Regulated Changes</Heading>
+        <DynamicTable head={issueHead} rows={issueRows} emptyView={<Text>No issues found in project {projectKey}.</Text>} />
+
+        <Heading as="h2">Immutable SHA-256 Attestation Ledger (Forge SQL)</Heading>
+        <DynamicTable head={ledgerHead} rows={ledgerRows} emptyView={<Text>No attestations sealed yet. Open any Jira issue and click "Seal SHA-256 Attestation".</Text>} />
+      </Stack>
+    </Box>
+  );
+}
+
+const App = () => {
+  const [context, setContext] = useState(null);
+
+  useEffect(() => {
+    view.getContext().then(setContext);
+  }, []);
+
+  if (!context) {
+    return (
+      <Box padding="space.200">
+        <Spinner size="small" />
+      </Box>
+    );
+  }
+
+  const extType = context?.extension?.type;
+  if (extType === "jira:projectPage") {
+    return <ProjectCommandCenter projectKey={context?.extension?.project?.key || "FIN"} />;
+  }
+  return <IssueClearancePanel issueKey={context?.extension?.issue?.key || "FIN-1"} />;
+};
+
+ForgeReconciler.render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>
+);

@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 410" width="960" height="410" role="img" aria-label="CLEARANCE System Architecture">
+  <defs>
+    <linearGradient id="a-dark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B1215"/>
+      <stop offset="100%" stop-color="#17262E"/>
+    </linearGradient>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+    </marker>
+  </defs>
+  <rect width="960" height="410" rx="16" fill="#F8F7F3" stroke="#E2DFD6" stroke-width="2"/>
+  <text x="28" y="38" font-family="'Space Grotesk', Arial, sans-serif" font-size="19" font-weight="700" fill="#0F172A">CLEARANCE — 100% Runs on Atlassian Architecture (Zero External Data Egress)</text>
+  <text x="28" y="57" font-family="Consolas, monospace" font-size="11.5" fill="#059669">CODEGEIST 2026 · SPECIALIZED INDUSTRIES · TEAMWORK GRAPH + FORGE SQL + ROVO AGENT/SKILL + ATLASSIAN MCP</text>
+
+  <!-- Left Column: Entry Surfaces -->
+  <rect x="28" y="82" width="230" height="86" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  <text x="44" y="108" font-family="Consolas, monospace" font-size="10.5" font-weight="700" fill="#059669">SURFACE 01 · NATIVE UI KIT</text>
+  <text x="44" y="129" font-family="Arial, sans-serif" font-size="14" font-weight="700" fill="#0F172A">Jira Issue Panel &amp; Project Page</text>
+  <text x="44" y="149" font-family="Arial, sans-serif" font-size="11.5" fill="#475569">Readiness Gate + Command Center</text>
+
+  <rect x="28" y="184" width="230" height="86" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  <text x="44" y="210" font-family="Consolas, monospace" font-size="10.5" font-weight="700" fill="#0284C7">SURFACE 02 · ROVO AI</text>
+  <text x="44" y="231" font-family="Arial, sans-serif" font-size="14" font-weight="700" fill="#0F172A">rovo:agent + rovo:skill</text>
+  <text x="44" y="251" font-family="Arial, sans-serif" font-size="11.5" fill="#475569">Assignable Auditor + SKILL.md</text>
+
+  <rect x="28" y="286" width="230" height="86" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  <text x="44" y="312" font-family="Consolas, monospace" font-size="10.5" font-weight="700" fill="#7C3AED">SURFACE 03 · EXTERNAL AGENTS</text>
+  <text x="44" y="333" font-family="Arial, sans-serif" font-size="14" font-weight="700" fill="#0F172A">rovo:mcp (5 Live Tools)</text>
+  <text x="44" y="353" font-family="Arial, sans-serif" font-size="11.5" fill="#475569">Claude / Cursor / CI Release Check</text>
+
+  <!-- Center: Forge Runtime Core -->
+  <rect x="312" y="82" width="320" height="290" rx="14" fill="url(#a-dark)" stroke="#10B981" stroke-width="2"/>
+  <text x="332" y="110" font-family="Consolas, monospace" font-size="11" font-weight="700" fill="#34D399">ATLASSIAN FORGE RUNTIME (NODEJS 22)</text>
+  <text x="332" y="132" font-family="Arial, sans-serif" font-size="16" font-weight="700" fill="#FFFFFF">Clearance Verification Engine</text>
+
+  <rect x="332" y="148" width="280" height="58" rx="8" fill="#1E293B" stroke="#334155"/>
+  <text x="344" y="169" font-family="Consolas, monospace" font-size="11" font-weight="700" fill="#38BDF8">6-Control Industry Policy Evaluator</text>
+  <text x="344" y="188" font-family="Arial, sans-serif" font-size="11" fill="#CBD5E1">PCI-DSS/SOC2 · HIPAA/FDA · ISO-27001</text>
+
+  <rect x="332" y="218" width="280" height="58" rx="8" fill="#1E293B" stroke="#334155"/>
+  <text x="344" y="239" font-family="Consolas, monospace" font-size="11" font-weight="700" fill="#34D399">Canonical SHA-256 Chain &amp; Drift Guard</text>
+  <text x="344" y="258" font-family="Arial, sans-serif" font-size="11" fill="#CBD5E1">Evidence Hash + avi:jira:updated:issue</text>
+
+  <rect x="332" y="288" width="280" height="64" rx="8" fill="#1E293B" stroke="#334155"/>
+  <text x="344" y="309" font-family="Consolas, monospace" font-size="11" font-weight="700" fill="#FBBF24">Confluence Audit Dossier Publisher</text>
+  <text x="344" y="328" font-family="Arial, sans-serif" font-size="11" fill="#CBD5E1">Publishes XHTML Dossier + Back-Links Jira</text>
+
+  <!-- Right Column: Atlassian Native Data & Graph -->
+  <rect x="686" y="82" width="246" height="86" rx="12" fill="#FFFFFF" stroke="#059669" stroke-width="1.8"/>
+  <text x="702" y="108" font-family="Consolas, monospace" font-size="10.5" font-weight="700" fill="#059669">CONTEXT LAYER</text>
+  <text x="702" y="129" font-family="Arial, sans-serif" font-size="14" font-weight="700" fill="#0F172A">Teamwork Graph (/twg)</text>
+  <text x="702" y="149" font-family="Arial, sans-serif" font-size="11.5" fill="#475569">Jira ↔ Confluence ↔ Approvers</text>
+
+  <rect x="686" y="184" width="246" height="86" rx="12" fill="#FFFFFF" stroke="#0284C7" stroke-width="1.8"/>
+  <text x="702" y="210" font-family="Consolas, monospace" font-size="10.5" font-weight="700" fill="#0284C7">IMMUTABLE STORAGE</text>
+  <text x="702" y="231" font-family="Arial, sans-serif" font-size="14" font-weight="700" fill="#0F172A">Forge SQL (MySQL/TiDB)</text>
+  <text x="702" y="251" font-family="Arial, sans-serif" font-size="11.5" fill="#475569">Hash-Chained Attestations &amp; Drift</text>
+
+  <rect x="686" y="286" width="246" height="86" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  <text x="702" y="312" font-family="Consolas, monospace" font-size="10.5" font-weight="700" fill="#475569">ATLASSIAN PRODUCTS</text>
+  <text x="702" y="333" font-family="Arial, sans-serif" font-size="14" font-weight="700" fill="#0F172A">Jira + Confluence REST</text>
+  <text x="702" y="353" font-family="Arial, sans-serif" font-size="11.5" fill="#475569">Remote Links · Comments · Pages</text>
+
+  <!-- Arrows -->
+  <line x1="258" y1="125" x2="310" y2="165" stroke="#059669" stroke-width="2" marker-end="url(#arr)"/>
+  <line x1="258" y1="227" x2="310" y2="227" stroke="#059669" stroke-width="2" marker-end="url(#arr)"/>
+  <line x1="258" y1="329" x2="310" y2="290" stroke="#059669" stroke-width="2" marker-end="url(#arr)"/>
+  <line x1="632" y1="165" x2="684" y2="125" stroke="#059669" stroke-width="2" marker-end="url(#arr)"/>
+  <line x1="632" y1="227" x2="684" y2="227" stroke="#059669" stroke-width="2" marker-end="url(#arr)"/>
+  <line x1="632" y1="295" x2="684" y2="329" stroke="#059669" stroke-width="2" marker-end="url(#arr)"/>
+</svg>

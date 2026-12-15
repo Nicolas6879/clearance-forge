@@ -1,0 +1,24 @@
+{
+  "name": "clearance-forge",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CLEARANCE — Autonomous Regulatory Change-Control & Audit Readiness Engine for Atlassian Forge (Teamwork Graph + Forge SQL + Rovo Agent/Skill + Atlassian MCP)",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "harness:manifest": "node harness/verify-manifest.mjs",
+    "harness:scenarios": "node harness/run-audit-scenarios.mjs",
+    "verify": "npm test && npm run harness:manifest && npm run harness:scenarios"
+  },
+  "dependencies": {
+    "@forge/api": "^6.1.0",
+    "@forge/bridge": "^5.0.0",
+    "@forge/react": "^11.2.0",
+    "@forge/resolver": "^1.6.14",
+    "@forge/sql": "^2.4.0",
+    "react": "^18.3.1"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

@@ -1,0 +1,174 @@
+import Resolver from "@forge/resolver";
+import {
+  evaluateIssueWithLedger,
+  evaluateProjectReadiness,
+  handlePostSealDriftEvent,
+  publishAuditDossierForIssue,
+  sealIssueAttestation,
+  traceIssueGraph,
+  updateProjectPolicySetting
+} from "./services/orchestrator.js";
+
+function extractActionInputs(event) {
+  return event?.payload || event?.context?.extension?.inputs || event?.inputs || event || {};
+}
+
+function extractActor(event) {
+  return event?.principal?.accountId || event?.context?.accountId || "rovo-agent-actor";
+}
+
+function extractCloudId(event) {
+  return event?.context?.cloudId || null;
+}
+
+// ============================================================================
+// 1. Native Forge UI Resolver (jira:issuePanel & jira:projectPage)
+// ============================================================================
+const resolver = new Resolver();
+
+resolver.define("getIssueClearance", async ({ payload, context }) => {
+  const issueKey = payload?.issueKey || context?.extension?.issue?.key;
+  if (!issueKey) return { ok: false, error: "No Jira issue key found in context." };
+  try {
+    return await evaluateIssueWithLedger(issueKey, {
+      policyPack: payload?.policyPack || null,
+      cloudId: context?.cloudId || null
+    });
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+resolver.define("sealAttestation", async ({ payload, context }) => {
+  const issueKey = payload?.issueKey || context?.extension?.issue?.key;
+  if (!issueKey) return { ok: false, error: "No Jira issue key provided." };
+  try {
+    return await sealIssueAttestation(issueKey, {
+      policyPack: payload?.policyPack || null,
+      rationale: payload?.rationale || "",
+      attestedBy: context?.accountId || "jira-user",
+      cloudId: context?.cloudId || null
+    });
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+resolver.define("publishDossier", async ({ payload, context }) => {
+  const issueKey = payload?.issueKey || context?.extension?.issue?.key;
+  if (!issueKey) return { ok: false, error: "No Jira issue key provided." };
+  try {
+    return await publishAuditDossierForIssue(issueKey, {
+      spaceKey: payload?.spaceKey || null,
+      policyPack: payload?.policyPack || null,
+      cloudId: context?.cloudId || null
+    });
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+resolver.define("getProjectReadiness", async ({ payload, context }) => {
+  const projectKey = payload?.projectKey || context?.extension?.project?.key;
+  if (!projectKey) return { ok: false, error: "No Jira project key found in context." };
+  try {
+    return await evaluateProjectReadiness(projectKey, {
+      policyPack: payload?.policyPack || null,
+      cloudId: context?.cloudId || null
+    });
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+resolver.define("saveProjectPolicy", async ({ payload, context }) => {
+  const projectKey = payload?.projectKey || context?.extension?.project?.key;
+  if (!projectKey || !payload?.policyPack) {
+    return { ok: false, error: "projectKey and policyPack are required." };
+  }
+  try {
+    const saved = await updateProjectPolicySetting(projectKey, payload.policyPack, context?.accountId || "project-admin");
+    return { ok: true, saved };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+export const resolverHandler = resolver.getDefinitions();
+
+// ============================================================================
+// 2. Post-Seal Drift Detection Trigger (avi:jira:updated:issue)
+// ============================================================================
+export async function driftTriggerHandler(event) {
+  const issueKey = event?.issue?.key;
+  if (!issueKey) return { checked: false, reason: "NO_ISSUE_KEY" };
+  try {
+    return await handlePostSealDriftEvent(issueKey, { cloudId: event?.context?.cloudId || null });
+  } catch (err) {
+    console.error("Post-seal drift check failed:", err);
+    return { checked: false, error: err.message };
+  }
+}
+
+// ============================================================================
+// 3. Rovo Agent + Rovo Skill + Atlassian MCP (rovo:mcp) Action Handlers
+// ============================================================================
+export async function checkReleaseClearanceAction(event) {
+  const inputs = extractActionInputs(event);
+  try {
+    return await evaluateIssueWithLedger(inputs.issueKey, {
+      policyPack: inputs.policyPack || null,
+      cloudId: extractCloudId(event)
+    });
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
+export async function traceContextGraphAction(event) {
+  const inputs = extractActionInputs(event);
+  try {
+    return await traceIssueGraph(inputs.issueKey, { cloudId: extractCloudId(event) });
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
+export async function recordAuditAttestationAction(event) {
+  const inputs = extractActionInputs(event);
+  try {
+    return await sealIssueAttestation(inputs.issueKey, {
+      policyPack: inputs.policyPack || null,
+      rationale: inputs.rationale || "",
+      attestedBy: extractActor(event),
+      cloudId: extractCloudId(event)
+    });
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
+export async function generateComplianceDossierAction(event) {
+  const inputs = extractActionInputs(event);
+  try {
+    return await publishAuditDossierForIssue(inputs.issueKey, {
+      spaceKey: inputs.spaceKey || null,
+      policyPack: inputs.policyPack || null,
+      cloudId: extractCloudId(event)
+    });
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
+export async function listProjectReadinessAction(event) {
+  const inputs = extractActionInputs(event);
+  try {
+    return await evaluateProjectReadiness(inputs.projectKey, {
+      policyPack: inputs.policyPack || null,
+      cloudId: extractCloudId(event)
+    });
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
