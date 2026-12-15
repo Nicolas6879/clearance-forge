@@ -147,7 +147,7 @@ test("evaluateClearance: handles empty/null fields safely without throwing or Na
   assert.equal(ev.controls.length, 6);
 });
 
-test("crypto: canonicalStringify & computeEvidenceHash are deterministic regardless of key order", () => {
+test("crypto: canonicalStringify & computeEvidenceHash are deterministic AND detect 1-word edits inside Jira ADF JSON objects", () => {
   assert.equal(canonicalStringify({ b: 2, a: { d: 4, c: 3 } }), canonicalStringify({ a: { c: 3, d: 4 }, b: 2 }));
   const ctx = makeCompliantChange();
   const ev = evaluateClearance(ctx, "FINTECH_PCI_SOC2");
@@ -155,6 +155,12 @@ test("crypto: canonicalStringify & computeEvidenceHash are deterministic regardl
   const h2 = computeEvidenceHash(structuredClone(ctx), structuredClone(ev));
   assert.equal(h1, h2);
   assert.equal(h1.length, 64);
+
+  // Regression test: mutating a Jira ADF JSON object MUST change evidenceHash (never String(obj) === '[object Object]')!
+  const editedCtx = structuredClone(ctx);
+  editedCtx.issue.description.content[0].content[0].text += " Silent late edit!";
+  const h3 = computeEvidenceHash(editedCtx, ev);
+  assert.notEqual(h1, h3, "Editing a Jira ADF object description MUST produce a different SHA3-256 evidenceHash");
 });
 
 test("crypto: verifyLedgerChain validates intact hash chain and catches single-bit tampering & broken links", () => {

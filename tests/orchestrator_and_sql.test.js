@@ -173,8 +173,41 @@ function createMockForgeApi(issuesDb, { twgEnabled = true } = {}) {
           async json() { return { results: [{ id: "sp-1", key: "FIN", name: "Fintech Compliance" }] }; }
         };
       }
+      if (pathStr.includes("/pages?") && (!opts.method || opts.method === "GET")) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              results: confluencePagesCreated.map((p, idx) => ({
+                id: String(987654 + idx),
+                title: p.title,
+                version: { number: p._ver || 1 }
+              }))
+            };
+          }
+        };
+      }
+      if (pathStr.includes("/pages/") && opts.method === "PUT") {
+        const body = JSON.parse(opts.body);
+        const existing = confluencePagesCreated[0];
+        if (existing) existing._ver = body.version?.number || 2;
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              id: body.id || "987654",
+              title: body.title,
+              version: { number: body.version?.number || 2 },
+              _links: { base: "https://site.atlassian.net/wiki", webui: "/spaces/FIN/pages/987654" }
+            };
+          }
+        };
+      }
       if (pathStr.includes("/pages") && opts.method === "POST") {
         const body = JSON.parse(opts.body);
+        body._ver = 1;
         confluencePagesCreated.push(body);
         return {
           ok: true,
@@ -183,6 +216,7 @@ function createMockForgeApi(issuesDb, { twgEnabled = true } = {}) {
             return {
               id: "987654",
               title: body.title,
+              version: { number: 1 },
               _links: { base: "https://site.atlassian.net/wiki", webui: "/spaces/FIN/pages/987654" }
             };
           }
@@ -290,7 +324,7 @@ test("orchestrator: full end-to-end seal -> ledger chain -> post-seal drift dete
   assert.equal(blockedAttempt.ok, false);
   assert.equal(blockedAttempt.blocked, true);
 
-  // 4. Sealing FIN-11 WITH explicit waiver succeeds as WAIVER_SEALED and chains onto FIN-10 seal
+  // 4. Sealing FIN-11 WITH explicit waiver succeeds as NON_COMPLIANT_EXCEPTION and chains onto FIN-10 seal
   const waiverSeal = await sealIssueAttestation("FIN-11", {
     attestedBy: "u-ciso",
     rationale: "Emergency CISO waiver #2026-09 approved during incident bridge",
@@ -299,17 +333,24 @@ test("orchestrator: full end-to-end seal -> ledger chain -> post-seal drift dete
     sqlClient: sql
   });
   assert.equal(waiverSeal.ok, true);
-  assert.equal(waiverSeal.attestation.verdict, "WAIVER_SEALED");
+  assert.equal(waiverSeal.attestation.verdict, "NON_COMPLIANT_EXCEPTION");
   assert.equal(waiverSeal.attestation.prev_hash, sealed1.attestation.seal_hash);
   assert.equal(waiverSeal.chainIntegrity.valid, true);
   assert.equal(waiverSeal.chainIntegrity.checkedCount, 2);
 
-  // 5. Publish Confluence Audit Dossier for FIN-10 and verify back-link + SQL attachment
+  // 5. Publish Confluence Audit Dossier for FIN-10 twice -> 1st creates v1, 2nd idempotently updates to v2 (no HTTP 400!)
   const pub = await publishAuditDossierForIssue("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
   assert.equal(pub.ok, true);
   assert.equal(pub.dossier.pageId, "987654");
+  assert.equal(pub.dossier.updated, false);
   assert.equal(forgeApi._created.confluencePagesCreated.length, 1);
   assert.equal(forgeApi._created.remoteLinksCreated.length, 1);
+
+  const pub2 = await publishAuditDossierForIssue("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
+  assert.equal(pub2.ok, true);
+  assert.equal(pub2.dossier.updated, true);
+  assert.equal(pub2.dossier.version, 2);
+  assert.equal(forgeApi._created.remoteLinksCreated.length, 1); // no duplicate remote link created!
 
   // 6. Mutate FIN-10 AFTER sealing -> trigger detects DRIFT_DETECTED_POST_SEAL & logs to Forge SQL!
   db["FIN-10"].raw.fields.description = "Edited silently after approval without security review!";

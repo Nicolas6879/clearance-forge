@@ -122,7 +122,7 @@ export async function sealIssueAttestation(
     };
   }
 
-  const finalVerdict = evaluation.verdict === "BLOCKED" ? "WAIVER_SEALED" : evaluation.verdict;
+  const finalVerdict = evaluation.verdict === "BLOCKED" ? "NON_COMPLIANT_EXCEPTION" : evaluation.verdict;
   const record = await appendAttestation(
     {
       issueKey: report.issueKey,

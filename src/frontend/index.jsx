@@ -27,7 +27,7 @@ const POLICY_OPTIONS = [
 
 function verdictAppearance(verdict) {
   if (verdict === "APPROVED" || verdict === "SEAL_INTACT") return "success";
-  if (verdict === "CONDITIONAL" || verdict === "WAIVER_SEALED") return "moved";
+  if (verdict === "CONDITIONAL") return "moved";
   return "removed";
 }
 
@@ -84,10 +84,11 @@ function SealActionBar({ issueKey, policyPack, verdict, onSealed, onPublished })
     try {
       const res = await invoke("publishDossier", { issueKey, policyPack });
       if (res?.ok) {
+        const verb = res.dossier.updated ? `Updated to v${res.dossier.version}` : "Published";
         setActionBanner({
           type: "success",
-          title: "Confluence Audit Dossier Published & Linked",
-          body: `Published "${res.dossier.title}" in Confluence space ${res.dossier.spaceKey} and linked back to ${issueKey}.`,
+          title: `Confluence Audit Dossier ${verb}`,
+          body: `${verb} "${res.dossier.title}" in Confluence space ${res.dossier.spaceKey} and linked to ${issueKey}.`,
           url: res.dossier.url
         });
         await onPublished();
@@ -252,7 +253,7 @@ function IssueClearancePanel({ issueKey }) {
         {ev?.cappedByHardGate && (
           <SectionMessage title={`Score Capped at ${ev.score}/100 by Hard Gate`} appearance="information">
             <Text>
-              Raw weighted score under <Strong>{ev.policyName}</Strong> is <Strong>{ev.rawScore}/100</Strong>, capped at 64/100 until mandatory Hard Gate(s) pass ({ev.failedHardGates.map((g) => g.code).join(", ")}).
+              {`Raw weighted score under ${ev.policyName}: ${ev.rawScore}/100 — capped at 64/100 until mandatory Hard Gate(s) pass (${ev.failedHardGates.map((g) => g.code).join(", ")}).`}
             </Text>
           </SectionMessage>
         )}

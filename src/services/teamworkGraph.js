@@ -300,7 +300,8 @@ export async function fetchProjectIssueKeys(projectKey, limit = 15, forgeApi = n
 }
 
 /**
- * Publishes an Audit Dossier page to Confluence and creates a Jira Remote Link back to it.
+ * Publishes or updates (idempotent upsert with version bump) an Audit Dossier page in Confluence
+ * and ensures a Jira Remote Link points back to it.
  */
 export async function publishConfluenceDossier({ issueKey, title, htmlBody, spaceKey = null }, forgeApi = null) {
   const { client, route } = await resolveClientAndRoute(forgeApi);
@@ -321,33 +322,76 @@ export async function publishConfluenceDossier({ issueKey, title, htmlBody, spac
     ? (spaces.find((s) => String(s.key || "").toUpperCase() === String(spaceKey).toUpperCase()) || spaces[0])
     : spaces[0];
 
-  // 2. Create page in Confluence REST API v2
-  const createRes = await client.requestConfluence(route`/wiki/api/v2/pages`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({
-      spaceId: targetSpace.id,
-      status: "current",
-      title,
-      body: {
-        representation: "storage",
-        value: htmlBody
-      }
-    })
-  });
-
-  if (!createRes.ok) {
-    const errTxt = await createRes.text().catch(() => "");
-    throw new Error(`Failed to create Confluence Audit Dossier (HTTP ${createRes.status}): ${errTxt.slice(0, 160)}`);
+  // 2. Check if a dossier with this exact title already exists in the space (idempotent upsert!)
+  let existingPage = null;
+  try {
+    const searchRes = await client.requestConfluence(
+      route`/wiki/api/v2/pages?space-id=${targetSpace.id}&title=${title}&limit=5`,
+      { headers: { Accept: "application/json" } }
+    );
+    if (searchRes.ok) {
+      const searchData = await searchRes.json();
+      existingPage = (searchData?.results || []).find((p) => p?.title === title) || null;
+    }
+  } catch {
+    existingPage = null;
   }
 
-  const page = await createRes.json();
+  let page;
+  let updated = false;
+
+  if (existingPage?.id) {
+    const nextVersion = Number(existingPage.version?.number || 1) + 1;
+    const updateRes = await client.requestConfluence(route`/wiki/api/v2/pages/${existingPage.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        id: String(existingPage.id),
+        status: "current",
+        title,
+        body: {
+          representation: "storage",
+          value: htmlBody
+        },
+        version: {
+          number: nextVersion,
+          message: `CLEARANCE automated regulatory audit update (v${nextVersion})`
+        }
+      })
+    });
+    if (!updateRes.ok) {
+      const errTxt = await updateRes.text().catch(() => "");
+      throw new Error(`Failed to update Confluence Audit Dossier (HTTP ${updateRes.status}): ${errTxt.slice(0, 160)}`);
+    }
+    page = await updateRes.json();
+    updated = true;
+  } else {
+    const createRes = await client.requestConfluence(route`/wiki/api/v2/pages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        spaceId: targetSpace.id,
+        status: "current",
+        title,
+        body: {
+          representation: "storage",
+          value: htmlBody
+        }
+      })
+    });
+    if (!createRes.ok) {
+      const errTxt = await createRes.text().catch(() => "");
+      throw new Error(`Failed to create Confluence Audit Dossier (HTTP ${createRes.status}): ${errTxt.slice(0, 160)}`);
+    }
+    page = await createRes.json();
+  }
+
   const baseUrl = page?._links?.base || "";
   const webUi = page?._links?.webui || "";
   const pageUrl = baseUrl && webUi ? `${baseUrl}${webUi}` : webUi;
 
-  // 3. Link the newly published Confluence dossier back to the Jira issue (closing the Teamwork Graph loop!)
-  if (pageUrl) {
+  // 3. Link the published Confluence dossier back to the Jira issue (closing the Teamwork Graph loop!)
+  if (pageUrl && !updated) {
     await client
       .requestJira(route`/rest/api/3/issue/${issueKey}/remotelink`, {
         method: "POST",
@@ -367,6 +411,8 @@ export async function publishConfluenceDossier({ issueKey, title, htmlBody, spac
     spaceKey: targetSpace.key,
     spaceName: targetSpace.name,
     title: page.title || title,
+    version: Number(page.version?.number || 1),
+    updated,
     url: pageUrl
   };
 }

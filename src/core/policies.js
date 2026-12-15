@@ -187,6 +187,10 @@ export function evaluateClearance(changeContext, policyPackId = DEFAULT_POLICY_P
 
   // CTRL-01: Linked Confluence Spec / SOP / Architecture Page
   const hasLinkedSpec = linkedPages.length > 0;
+  const specNames = linkedPages
+    .map((p) => String(p?.title || "").trim())
+    .filter(Boolean)
+    .slice(0, 3);
   controls.push({
     id: "CTRL_01_LINKED_SPEC",
     code: "CTRL-01",
@@ -196,7 +200,7 @@ export function evaluateClearance(changeContext, policyPackId = DEFAULT_POLICY_P
     weight: policy.weights.CTRL_01_LINKED_SPEC,
     earned: hasLinkedSpec ? policy.weights.CTRL_01_LINKED_SPEC : 0,
     evidence: hasLinkedSpec
-      ? `${linkedPages.length} Confluence document(s) verified in Teamwork Graph (${linkedPages.map((p) => p.title).slice(0, 3).join(", ")})`
+      ? `${linkedPages.length} Confluence specification(s) verified in Teamwork Graph${specNames.length ? `: ${specNames.join(", ")}` : ""}`
       : "No linked Confluence specification, SOP, or design review found in Teamwork Graph or remote links.",
     remediation: hasLinkedSpec ? null : "Link an approved Confluence specification or SOP page to this Jira issue."
   });

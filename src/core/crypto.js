@@ -86,11 +86,23 @@ export function verifyMlDsa65Signature(sealHash, signatureB64, publicKeyB64) {
 export function computeEvidenceHash(changeContext, evaluation) {
   const issue = changeContext?.issue || {};
   const graph = changeContext?.graph || {};
+  const descPayload = issue.descriptionText !== undefined
+    ? String(issue.descriptionText)
+    : canonicalStringify(issue.description ?? "");
+  const commentsPayload = canonicalStringify(
+    (issue.comments || []).map((c) => ({
+      author: c.author?.accountId || c.authorId || "",
+      body: c.body ?? ""
+    }))
+  );
   const canonicalPayload = {
     issueKey: issue.key || "",
     summary: String(issue.summary || "").trim(),
     status: String(issue.status || "").trim(),
-    descriptionHash: sha3Hex(String(issue.descriptionText || issue.description || "")),
+    priority: String(issue.priority || "").trim(),
+    labels: [...(issue.labels || [])].map((l) => String(l)).sort(),
+    descriptionHash: sha3Hex(descPayload),
+    commentsHash: sha3Hex(commentsPayload),
     policyPack: evaluation?.policyPack || "",
     score: evaluation?.score ?? 0,
     verdict: evaluation?.verdict || "",
