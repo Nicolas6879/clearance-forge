@@ -104,7 +104,12 @@ test("security/P0: negation-aware policy engine rejects 'NOT approved / I reject
   assert.equal(classifyReviewComment("Is this approved? Not yet."), "NEUTRAL");
   assert.equal(classifyReviewComment("LGTM but tests are failing"), "REJECTED");
   assert.equal(classifyReviewComment("Approved pending security review"), "REJECTED");
+  assert.equal(classifyReviewComment("Approved, however rollback is missing"), "REJECTED");
+  assert.equal(classifyReviewComment("LGTM, but I haven't tested it"), "REJECTED");
+  assert.equal(classifyReviewComment("Approved. Actually, wait, revert."), "REJECTED");
+  assert.equal(classifyReviewComment("Aprobado, pero las pruebas fallan"), "REJECTED");
   assert.equal(classifyReviewComment("Approved, no blockers"), "APPROVED");
+  assert.equal(classifyReviewComment("approved with no objections, tests are not failing"), "APPROVED");
   assert.equal(classifyReviewComment("LGTM, zero issues found — approved for production."), "APPROVED");
   assert.equal(classifyReviewComment("Approved for production release."), "APPROVED");
 
@@ -252,6 +257,15 @@ test("crypto: computeEvidenceHash excludes Jira workflow status transition but c
   const transitioned = structuredClone(ctx);
   transitioned.issue.status = "Done";
   assert.equal(computeEvidenceHash(transitioned, ev), h1);
+
+  // Locale difference ("Crítica" vs "Critical") with identical priorityId MUST NOT trigger false drift!
+  const spanishCtx = structuredClone(ctx);
+  spanishCtx.issue.priorityId = "10000";
+  spanishCtx.issue.priority = "Crítica";
+  const englishCtx = structuredClone(ctx);
+  englishCtx.issue.priorityId = "10000";
+  englishCtx.issue.priority = "Critical";
+  assert.equal(computeEvidenceHash(spanishCtx, ev), computeEvidenceHash(englishCtx, ev));
 
   // Editing ADF description MUST change hash
   const editedAdf = structuredClone(ctx);

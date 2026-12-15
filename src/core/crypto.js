@@ -130,7 +130,8 @@ export function computeEvidenceHash(changeContext, evaluation) {
   const canonicalPayload = {
     issueKey: issue.key || "",
     summary: String(issue.summary || "").trim(),
-    priority: String(issue.priority || "").trim(),
+    // Hash locale-independent priorityId when available (so Spanish "Crítica" === English "Critical" across asUser/asApp!)
+    priority: String(issue.priorityId || issue.priority || "").trim(),
     duedate: String(issue.duedate || "").trim(),
     fixVersions: [...(issue.fixVersions || [])].map((v) => String(v)).sort(),
     components: [...(issue.components || [])].map((c) => String(c)).sort(),

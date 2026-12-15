@@ -89,19 +89,28 @@ export async function queryTeamworkGraphForIssue(
     : null;
 
   const curatedUserWorkQuery = `
-    query ClearanceTwgUserContext($userId: ID!) {
-      atlassianUserRecentlyViewed(userId: $userId, since: "P30D", first: 20) {
+    query ClearanceTwgRecentWork($userId: ID!) {
+      atlassianUserRecentlyViewed(userId: $userId, since: "P7D", first: 20) {
         edges {
           node {
             __typename
-            ... on ConfluencePage {
-              id
-              title
-            }
             ... on JiraWorkItem {
               id
               title
             }
+          }
+        }
+      }
+    }
+  `;
+
+  const curatedAssignedQuery = `
+    query ClearanceTwgAssignedWork($userId: ID!) {
+      atlassianUserAssignedJiraWorkItems(userId: $userId, first: 15) {
+        edges {
+          node {
+            id
+            title
           }
         }
       }
@@ -141,42 +150,57 @@ export async function queryTeamworkGraphForIssue(
   try {
     const { client, route } = await resolveClientAndRoute(forgeApi, { useApp: false });
 
-    // 1. Primary curated query: author/actor recent cross-product work across Confluence & Jira
-    let res = userAri ? await execTwg(client, route, curatedUserWorkQuery, { userId: userAri }) : null;
-    let body = res && res.ok ? await res.json().catch(() => null) : null;
-    let gqlErrors = Array.isArray(body?.errors) ? body.errors : [];
+    const attempts = [
+      ...(userAri ? [
+        { name: "atlassianUserRecentlyViewed", query: curatedUserWorkQuery, vars: { userId: userAri } },
+        { name: "atlassianUserAssignedJiraWorkItems", query: curatedAssignedQuery, vars: { userId: userAri } }
+      ] : []),
+      { name: "atlassianTeams", query: curatedTeamsQuery, vars: null }
+    ];
 
-    // 2. Fallback curated query (`atlassianTeams`) if user ARI missing or tenant doesn't expose recentlyViewed
-    let usedFallbackTeams = false;
-    if (!res || !res.ok || (gqlErrors.length > 0 && !body?.data?.atlassianUserRecentlyViewed)) {
-      const teamsRes = await execTwg(client, route, curatedTeamsQuery, null);
-      if (teamsRes && teamsRes.ok) {
-        const teamsBody = await teamsRes.json().catch(() => null);
-        const teamsErrors = Array.isArray(teamsBody?.errors) ? teamsBody.errors : [];
-        if (teamsErrors.length === 0 && teamsBody?.data?.atlassianTeams) {
-          res = teamsRes;
-          body = teamsBody;
-          gqlErrors = [];
-          usedFallbackTeams = true;
-        }
+    let res = null;
+    let body = null;
+    let gqlErrors = [];
+    let winningQueryType = null;
+    const errorLog = [];
+
+    for (const att of attempts) {
+      const attemptRes = await execTwg(client, route, att.query, att.vars);
+      if (!attemptRes) continue;
+      res = attemptRes;
+      if (!attemptRes.ok) {
+        errorLog.push(`${att.name}:HTTP_${attemptRes.status}`);
+        continue;
       }
+      const attemptBody = await attemptRes.json().catch(() => null);
+      const attemptErrors = Array.isArray(attemptBody?.errors) ? attemptBody.errors : [];
+      if (attemptErrors.length === 0 && attemptBody?.data) {
+        body = attemptBody;
+        gqlErrors = [];
+        winningQueryType = att.name;
+        break;
+      }
+      body = attemptBody;
+      gqlErrors = attemptErrors;
+      errorLog.push(`${att.name}:${String(attemptErrors[0]?.message || "GraphQL error").slice(0, 90)}`);
     }
 
     if (!res) {
       return { status: "unavailable", confluencePages: [], relatedIssues: [], teams: [], rawNodesCount: 0, errorMessage: null };
     }
-    if (!res.ok) {
+    if (!res.ok && !body) {
       return {
         status: `twg_http_${res.status || "err"}`,
         confluencePages: [],
         relatedIssues: [],
         teams: [],
         rawNodesCount: 0,
-        errorMessage: `HTTP ${res.status || "error"}`
+        errorMessage: errorLog.join(" | ") || `HTTP ${res.status || "error"}`
       };
     }
 
     const recentEdges = body?.data?.atlassianUserRecentlyViewed?.edges || [];
+    const assignedEdges = body?.data?.atlassianUserAssignedJiraWorkItems?.edges || [];
     const teamEdges = body?.data?.atlassianTeams?.edges || [];
 
     const confluencePages = [];
@@ -194,7 +218,7 @@ export async function queryTeamworkGraphForIssue(
           url: "",
           source: "teamwork_graph_twg"
         });
-      } else if (n.__typename === "JiraWorkItem" && n.title) {
+      } else if ((n.__typename === "JiraWorkItem" || !n.__typename) && n.title) {
         relatedIssues.push({
           id: String(n.id || ""),
           key: String(n.key || n.id || ""),
@@ -206,6 +230,19 @@ export async function queryTeamworkGraphForIssue(
       }
     }
 
+    for (const edge of assignedEdges) {
+      const n = edge?.node;
+      if (!n?.title) continue;
+      relatedIssues.push({
+        id: String(n.id || ""),
+        key: String(n.key || n.id || ""),
+        summary: n.title,
+        relation: "twg_assigned_context",
+        status: "Linked",
+        source: "teamwork_graph_twg"
+      });
+    }
+
     const teams = teamEdges
       .map((e) => e?.node)
       .filter((t) => t && t.displayName)
@@ -214,20 +251,21 @@ export async function queryTeamworkGraphForIssue(
     const rawNodesCount = confluencePages.length + relatedIssues.length + teams.length;
 
     if (gqlErrors.length > 0) {
-      const firstMsg = String(gqlErrors[0]?.message || "GraphQL error").slice(0, 140);
+      const summaryErr = errorLog.join(" | ").slice(0, 220);
+      console.warn("[CLEARANCE TWG] GraphQL error:", summaryErr);
       return {
         status: rawNodesCount > 0 ? "twg_partial_error" : "twg_graphql_error",
         confluencePages,
         relatedIssues,
         teams,
         rawNodesCount,
-        errorMessage: firstMsg
+        errorMessage: summaryErr
       };
     }
 
     return {
       status: "twg_live",
-      queryType: usedFallbackTeams ? "atlassianTeams" : "atlassianUserRecentlyViewed",
+      queryType: winningQueryType || "atlassianUserRecentlyViewed",
       confluencePages,
       relatedIssues,
       teams,
@@ -366,19 +404,31 @@ export async function fetchChangeContext(issueKey, cloudId = null, forgeApi = nu
     throw new Error(`Invalid Jira issue key "${issueKey}". Expected format like FIN-42.`);
   }
 
-  const { client, route } = await resolveClientAndRoute(forgeApi, { useApp });
-  const [issueRes, remoteLinksRes] = await Promise.all([
-    client.requestJira(
+  const { client: primaryClient, route } = await resolveClientAndRoute(forgeApi, { useApp: true });
+  const fallbackClient = useApp ? primaryClient : (await resolveClientAndRoute(forgeApi, { useApp: false })).client;
+
+  let issueRes = await primaryClient
+    .requestJira(
       route`/rest/api/3/issue/${cleanKey}?fields=summary,description,status,priority,duedate,fixVersions,components,labels,reporter,assignee,creator,comment,issuelinks,project,updated`,
       { headers: { Accept: "application/json" } }
-    ),
-    client
-      .requestJira(route`/rest/api/3/issue/${cleanKey}/remotelink`, { headers: { Accept: "application/json" } })
-      .catch(() => null)
-  ]);
+    )
+    .catch(() => null);
 
-  if (!issueRes.ok) {
-    throw new Error(`Jira issue ${cleanKey} could not be fetched (HTTP ${issueRes.status}).`);
+  let activeClient = primaryClient;
+  if ((!issueRes || !issueRes.ok) && !useApp && fallbackClient !== primaryClient) {
+    activeClient = fallbackClient;
+    issueRes = await fallbackClient.requestJira(
+      route`/rest/api/3/issue/${cleanKey}?fields=summary,description,status,priority,duedate,fixVersions,components,labels,reporter,assignee,creator,comment,issuelinks,project,updated`,
+      { headers: { Accept: "application/json" } }
+    );
+  }
+
+  const remoteLinksRes = await activeClient
+    .requestJira(route`/rest/api/3/issue/${cleanKey}/remotelink`, { headers: { Accept: "application/json" } })
+    .catch(() => null);
+
+  if (!issueRes || !issueRes.ok) {
+    throw new Error(`Jira issue ${cleanKey} could not be fetched (HTTP ${issueRes?.status || "err"}).`);
   }
 
   const rawIssue = await issueRes.json();
@@ -431,10 +481,10 @@ export async function fetchChangeContext(issueKey, cloudId = null, forgeApi = nu
     }
   }
 
-  // Live-verify up to 6 linked Confluence specifications via Confluence REST v2!
+  // Live-verify up to 6 linked Confluence specifications via Confluence REST v2 using the same identity-consistent client!
   const candidateList = Array.from(candidatesMap.values()).slice(0, 6);
   const checkedPages = await Promise.all(
-    candidateList.map((cand) => verifyConfluenceSpecPage(cand, client, route))
+    candidateList.map((cand) => verifyConfluenceSpecPage(cand, activeClient, route))
   );
 
   const twgPageIds = new Set(twg.confluencePages.map((p) => p.pageId).filter(Boolean));
@@ -501,6 +551,7 @@ export async function fetchChangeContext(issueKey, cloudId = null, forgeApi = nu
       description: fields.description || "",
       status: fields.status?.name || "Unknown",
       statusCategory: fields.status?.statusCategory?.key || "",
+      priorityId: fields.priority?.id ? String(fields.priority.id) : "",
       priority: fields.priority?.name || "",
       duedate: fields.duedate || "",
       fixVersions: (fields.fixVersions || []).map((v) => v?.name || String(v)).filter(Boolean),
