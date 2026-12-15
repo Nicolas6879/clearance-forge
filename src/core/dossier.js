@@ -52,9 +52,10 @@ export function buildConfluenceDossierHtml({
       <table>
         <tbody>
           <tr><th>Ledger Record ID</th><td>${escXml(attestation.id ?? "SEALED")}</td></tr>
-          <tr><th>Evidence SHA-256</th><td><code>${escXml(attestation.evidence_hash || evidenceHash)}</code></td></tr>
-          <tr><th>Chain Seal SHA-256</th><td><code>${escXml(attestation.seal_hash || "")}</code></td></tr>
-          <tr><th>Previous Hash</th><td><code>${escXml(attestation.prev_hash || "")}</code></td></tr>
+          <tr><th>Evidence Hash (SHA3-256 · FIPS 202)</th><td><code>${escXml(attestation.evidence_hash || evidenceHash)}</code></td></tr>
+          <tr><th>Chain Seal Hash (SHA3-256)</th><td><code>${escXml(attestation.seal_hash || "")}</code></td></tr>
+          <tr><th>Previous Chain Hash</th><td><code>${escXml(attestation.prev_hash || "")}</code></td></tr>
+          <tr><th>Post-Quantum Digital Signature</th><td><strong>${escXml(attestation.pqc_algorithm || "ML-DSA-65 (NIST FIPS 204)")}</strong> · <code>${escXml(String(attestation.pqc_signature || "").slice(0, 48))}…</code></td></tr>
           <tr><th>Attested By</th><td>${escXml(attestation.attested_by || "Unknown")}</td></tr>
           <tr><th>Attested At (UTC)</th><td>${escXml(attestation.attested_at || generatedAt)}</td></tr>
           <tr><th>Drift Check</th><td><strong>${escXml(driftStatus?.status || "SEAL_INTACT")}</strong></td></tr>
@@ -102,7 +103,7 @@ export function buildConfluenceDossierHtml({
   <tbody>${specRows}</tbody>
 </table>
 
-<h2>5. Tamper-Evident Forge SQL Cryptographic Seal</h2>
+<h2>5. Tamper-Evident Quantum-Safe Forge SQL Seal (SHA3-256 + NIST FIPS 204 ML-DSA-65)</h2>
 ${sealBlock}
 `.trim();
 }

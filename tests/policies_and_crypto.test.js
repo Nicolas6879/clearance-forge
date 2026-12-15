@@ -2,11 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   GENESIS_HASH,
+  PQC_ALGORITHM,
   canonicalStringify,
   computeChainSealHash,
   computeEvidenceHash,
   detectPostSealDrift,
-  verifyLedgerChain
+  generatePqSigningKeypair,
+  signSealWithMlDsa65,
+  verifyLedgerChain,
+  verifyMlDsa65Signature
 } from "../src/core/crypto.js";
 import { buildConfluenceDossierHtml, buildDossierTitle } from "../src/core/dossier.js";
 import { evaluateClearance } from "../src/core/policies.js";
@@ -207,6 +211,66 @@ test("crypto: verifyLedgerChain validates intact hash chain and catches single-b
   assert.equal(badLink.valid, false);
   assert.equal(badLink.brokenAtId, 2);
   assert.match(badLink.reason, /BROKEN_PREV_HASH_LINK/);
+});
+
+test("crypto: NIST FIPS 204 ML-DSA-65 keygen, sign, verify, and 1-bit signature forgery detection", () => {
+  const kp = generatePqSigningKeypair();
+  assert.equal(kp.algorithm, PQC_ALGORITHM);
+  assert.equal(kp.publicKeyBytes, 1952);
+
+  const seal = "a".repeat(64);
+  const signed = signSealWithMlDsa65(seal, kp.secretKeyB64);
+  assert.equal(signed.signatureBytes, 3309);
+  assert.equal(verifyMlDsa65Signature(seal, signed.signatureB64, kp.publicKeyB64), true);
+
+  // Flip 1 character in signature -> MUST fail verification
+  const corruptedSig = (signed.signatureB64[0] === "A" ? "B" : "A") + signed.signatureB64.slice(1);
+  assert.equal(verifyMlDsa65Signature(seal, corruptedSig, kp.publicKeyB64), false);
+
+  // Wrong message -> MUST fail verification
+  assert.equal(verifyMlDsa65Signature("b".repeat(64), signed.signatureB64, kp.publicKeyB64), false);
+
+  // Verify ledger chain catches corrupted ML-DSA-65 signature even if SHA3-256 hash matches!
+  const rowPayload = {
+    issueKey: "FIN-42",
+    projectKey: "FIN",
+    policyPack: "FINTECH_PCI_SOC2",
+    score: 100,
+    verdict: "APPROVED",
+    evidenceHash: "e".repeat(64),
+    prevHash: GENESIS_HASH,
+    attestedBy: "acc-sec-2",
+    attestedAt: "2026-12-15T12:00:00.000Z",
+    rationale: "PQC seal"
+  };
+  const validSeal = computeChainSealHash(rowPayload);
+  const validSig = signSealWithMlDsa65(validSeal, kp.secretKeyB64);
+  const row = {
+    id: 1,
+    issue_key: rowPayload.issueKey,
+    project_key: rowPayload.projectKey,
+    policy_pack: rowPayload.policyPack,
+    score: rowPayload.score,
+    verdict: rowPayload.verdict,
+    evidence_hash: rowPayload.evidenceHash,
+    prev_hash: GENESIS_HASH,
+    seal_hash: validSeal,
+    pqc_algorithm: PQC_ALGORITHM,
+    pqc_public_key: kp.publicKeyB64,
+    pqc_signature: validSig.signatureB64,
+    attested_by: rowPayload.attestedBy,
+    attested_at: rowPayload.attestedAt,
+    rationale: rowPayload.rationale
+  };
+  const okChain = verifyLedgerChain([row]);
+  assert.equal(okChain.valid, true);
+  assert.equal(okChain.pqcVerifiedCount, 1);
+  assert.equal(okChain.reason, "CHAIN_AND_ML_DSA_65_VERIFIED");
+
+  const forgedRow = { ...row, pqc_signature: (validSig.signatureB64[0] === "A" ? "B" : "A") + validSig.signatureB64.slice(1) };
+  const badSigChain = verifyLedgerChain([forgedRow]);
+  assert.equal(badSigChain.valid, false);
+  assert.match(badSigChain.reason, /PQC_SIGNATURE_INVALID/);
 });
 
 test("crypto: detectPostSealDrift distinguishes SEAL_INTACT vs DRIFT_DETECTED_POST_SEAL", () => {

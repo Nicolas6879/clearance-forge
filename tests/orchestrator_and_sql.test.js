@@ -60,11 +60,13 @@ function createMockSql() {
           if (q.startsWith("INSERT INTO CLEARANCE_ATTESTATIONS")) {
             const [
               issue_key, project_key, policy_pack, score, verdict, evidence_hash, prev_hash, seal_hash,
+              pqc_algorithm, pqc_public_key, pqc_signature,
               attested_by, attested_at, rationale, confluence_page_id, confluence_page_url
             ] = params;
             attestations.push({
               id: nextAttId++,
               issue_key, project_key, policy_pack, score, verdict, evidence_hash, prev_hash, seal_hash,
+              pqc_algorithm, pqc_public_key, pqc_signature,
               attested_by, attested_at, rationale, confluence_page_id, confluence_page_url
             });
             return { rows: [] };
@@ -260,7 +262,9 @@ test("orchestrator: full end-to-end seal -> ledger chain -> post-seal drift dete
   });
   assert.equal(sealed1.ok, true);
   assert.equal(sealed1.attestation.verdict, "APPROVED");
+  assert.equal(sealed1.attestation.pqc_signature_bytes, 3309);
   assert.equal(sealed1.chainIntegrity.valid, true);
+  assert.equal(sealed1.chainIntegrity.pqcVerifiedCount, 1);
   assert.equal(sealed1.chainIntegrity.checkedCount, 1);
 
   // 3. BLOCKED FIN-11 cannot be sealed without explicit waiver rationale >= 10 chars

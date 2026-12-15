@@ -15,7 +15,7 @@ const lock = fs.existsSync(lockPath) ? fs.readFileSync(lockPath, "utf-8") : "";
 
 const checks = [
   ["Standalone package.json & lockfile (no parent file:.. dependency)", !pkg.includes("file:..") && !lock.includes("file:..")],
-  ["Has app.rovo metadata block (mandatory for rovo:skill & rovo:mcp)", /\brovo:\s*\n\s+tag:\s*clearance/.test(manifest)],
+  ["Has app.rovo metadata block (mandatory for rovo:skill & rovo:mcp)", /\brovo:\s*\n\s+tag:\s*clear\b/.test(manifest)],
   ["Has jira:issuePanel (render: native)", /jira:issuePanel:[\s\S]*?render:\s*native/.test(manifest)],
   ["Has jira:projectPage (render: native)", /jira:projectPage:[\s\S]*?render:\s*native/.test(manifest)],
   ["Has Forge SQL (sql: mysql) module", /\bsql:\s*\n\s*-\s*key:\s*main\s*\n\s*engine:\s*mysql/.test(manifest)],

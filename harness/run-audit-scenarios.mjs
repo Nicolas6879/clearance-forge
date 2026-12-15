@@ -1,8 +1,11 @@
 import {
   GENESIS_HASH,
+  PQC_ALGORITHM,
   computeChainSealHash,
   computeEvidenceHash,
   detectPostSealDrift,
+  generatePqSigningKeypair,
+  signSealWithMlDsa65,
   verifyLedgerChain
 } from "../src/core/crypto.js";
 import { buildConfluenceDossierHtml } from "../src/core/dossier.js";
@@ -103,6 +106,7 @@ const scenarios = [
 console.log("\n=== CLEARANCE Regulated Industry End-to-End Audit Harness ===\n");
 
 let prevHash = GENESIS_HASH;
+const pqKeypair = generatePqSigningKeypair();
 const chain = [];
 let failed = 0;
 
@@ -126,6 +130,7 @@ for (let i = 0; i < scenarios.length; i++) {
     attestedAt,
     rationale: s.name
   });
+  const pqSig = signSealWithMlDsa65(sealHash, pqKeypair.secretKeyB64);
   chain.push({
     id: i + 1,
     issue_key: ev.issueKey,
@@ -136,6 +141,9 @@ for (let i = 0; i < scenarios.length; i++) {
     evidence_hash: hash,
     prev_hash: prevHash,
     seal_hash: sealHash,
+    pqc_algorithm: PQC_ALGORITHM,
+    pqc_public_key: pqKeypair.publicKeyB64,
+    pqc_signature: pqSig.signatureB64,
     attested_by: "harness-auditor",
     attested_at: attestedAt,
     rationale: s.name
@@ -143,18 +151,21 @@ for (let i = 0; i < scenarios.length; i++) {
   prevHash = sealHash;
 
   console.log(`${pass ? "[PASS]" : "[FAIL]"} ${s.name}`);
-  console.log(`       Verdict=${ev.verdict} (expected ${s.expectedVerdict}) · Score=${ev.score}/100 · SHA256=${hash.slice(0, 14)}…`);
+  console.log(`       Verdict=${ev.verdict} (expected ${s.expectedVerdict}) · Score=${ev.score}/100 · SHA3=${hash.slice(0, 14)}… · ML-DSA-65=${pqSig.signatureBytes}B`);
 }
 
-// Scenario 5: Ledger integrity + tamper proof
+// Scenario 5: Ledger integrity + SHA3-256 tamper + ML-DSA-65 signature forgery proof
 const intact = verifyLedgerChain(chain);
 const tamperedCopy = structuredClone(chain);
 tamperedCopy[1].score = 100;
 const tamperedCheck = verifyLedgerChain(tamperedCopy);
-const ledgerOk = intact.valid === true && tamperedCheck.valid === false;
+const forgedSigCopy = structuredClone(chain);
+forgedSigCopy[0].pqc_signature = (forgedSigCopy[0].pqc_signature[0] === "A" ? "B" : "A") + forgedSigCopy[0].pqc_signature.slice(1);
+const forgedSigCheck = verifyLedgerChain(forgedSigCopy);
+const ledgerOk = intact.valid === true && intact.pqcVerifiedCount === chain.length && tamperedCheck.valid === false && forgedSigCheck.valid === false;
 if (!ledgerOk) failed += 1;
-console.log(`${ledgerOk ? "[PASS]" : "[FAIL]"} 5. Forge SQL SHA-256 Hash Chain Integrity & Tamper Detection`);
-console.log(`       Intact=${intact.valid} (${intact.checkedCount} recs) · TamperCaught=${!tamperedCheck.valid} (${tamperedCheck.reason})`);
+console.log(`${ledgerOk ? "[PASS]" : "[FAIL]"} 5. Forge SQL SHA3-256 Chain + NIST FIPS 204 ML-DSA-65 Signature Integrity`);
+console.log(`       Intact=${intact.valid} (${intact.pqcVerifiedCount}/${intact.checkedCount} ML-DSA-65 verified) · HashTamperCaught=${!tamperedCheck.valid} · PqcForgeryCaught=${!forgedSigCheck.valid}`);
 
 // Scenario 6: Post-Seal Drift + Confluence Dossier Generation
 const driftedCtx = structuredClone(scenarios[0].ctx);

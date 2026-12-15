@@ -8,9 +8,10 @@
 [![Runs on Atlassian](https://img.shields.io/badge/Runs%20on%20Atlassian-Zero%20External%20Egress-0B1215)](./manifest.yml)
 [![Teamwork Graph](https://img.shields.io/badge/Teamwork%20Graph-%2Fgraphql%2Ftwg-0284C7)](./src/services/teamworkGraph.js)
 [![Rovo + MCP](https://img.shields.io/badge/Rovo%20Agent%20%2B%20Skill%20%2B%20MCP-5%20Live%20Tools-7C3AED)](./manifest.yml)
-[![Forge SQL](https://img.shields.io/badge/Forge%20SQL-SHA--256%20Hash%20Chain-059669)](./src/services/ledger.js)
+[![Forge SQL](https://img.shields.io/badge/Forge%20SQL-SHA3--256%20%2B%20ML--DSA--65-059669)](./src/services/ledger.js)
+[![Post-Quantum](https://img.shields.io/badge/NIST%20FIPS%20204-ML--DSA--65%20Verified-0B1215)](./src/core/crypto.js)
 
-> **One-sentence pitch:** *CLEARANCE verifies in Atlassian's Teamwork Graph whether a regulated change (Fintech PCI/SOC2, HealthTech HIPAA/FDA, ISO-27001) has complete Jira ↔ Confluence ↔ independent-approver evidence, seals a tamper-evident SHA-256 attestation in Forge SQL, catches post-seal drift automatically, and exposes the release gate via Rovo Agent, reusable `rovo:skill`, and Atlassian MCP (`rovo:mcp`) — with zero data ever leaving Atlassian.*
+> **One-sentence pitch:** *CLEARANCE verifies in Atlassian's Teamwork Graph whether a regulated change (Fintech PCI/SOC2, HealthTech HIPAA/FDA, ISO-27001) has complete Jira ↔ Confluence ↔ independent-approver evidence, seals a tamper-evident quantum-safe attestation (`SHA3-256` + NIST FIPS 204 `ML-DSA-65`) in Forge SQL, catches post-seal drift automatically, and exposes the release gate via Rovo Agent, reusable `rovo:skill`, and Atlassian MCP (`rovo:mcp`) — with zero data ever leaving Atlassian.*
 
 ---
 
@@ -23,7 +24,7 @@ Teams still audit releases manually in spreadsheets—and when someone quietly e
 **CLEARANCE** turns Atlassian's connected context into an **autonomous, zero-egress regulatory release gate**:
 
 1. **Teamwork Graph Context Tracing (`/gateway/api/graphql/twg` + Jira/Confluence Fusion):** Automatically traces every Jira issue to linked Confluence specifications/SOPs, unresolved blocking dependencies, and distinct human approvers—enforcing strict **Separation of Duties (Approver ≠ Author/Assignee)**.
-2. **Tamper-Evident Forge SQL SHA-256 Ledger (`@forge/sql`):** Computes a canonical SHA-256 fingerprint of the change's entire evidence graph and appends an immutable, hash-chained attestation record (`prev_hash → seal_hash`) directly in Atlassian's managed MySQL/TiDB Forge SQL database.
+2. **Quantum-Safe Forge SQL Ledger (`@forge/sql` + NIST FIPS 202 `SHA3-256` + NIST FIPS 204 `ML-DSA-65`):** Because regulated audit records in Finance, Healthcare, and Defense must stay legally verifiable for 7–15 years (*"Harvest Now, Forge Later"*), CLEARANCE computes a canonical **`SHA3-256`** hash-chained seal AND signs every record with a real **NIST FIPS 204 `ML-DSA-65` (CRYSTALS-Dilithium Level 3)** 3,309-byte post-quantum digital signature (pure JS via `@noble/post-quantum`, private key encrypted inside Forge `storage.setSecret()`). Every ledger read cryptographically verifies both the hash chain AND every ML-DSA-65 signature!
 3. **Automatic Post-Seal Drift Detection (`avi:jira:updated:issue`):** If anyone edits a ticket after it was sealed, CLEARANCE detects the evidence hash mismatch automatically, flags **`DRIFT_DETECTED_POST_SEAL`**, and records a forensic drift event in Forge SQL.
 4. **Rovo Agent + Reusable Rovo Skill + Atlassian MCP (`rovo:agent`, `rovo:skill`, `rovo:mcp`):**
    - Ask **Clearance Auditor** (`rovo:agent`) right inside Jira/Rovo to audit, seal, or publish a Confluence Audit Dossier.
@@ -74,9 +75,9 @@ Run the complete test suite + manifest compliance harness + 6 regulated industry
 npm run verify
 ```
 
-- `npm test` — Deterministic unit & integration test suite (`tests/policies_and_crypto.test.js` + `tests/orchestrator_and_sql.test.js`) covering all 3 policy packs, Separation of Duties, SHA-256 hash chains, single-bit tamper detection, Post-Seal Drift, Teamwork Graph fallback, and Confluence XHTML XSS escaping.
-- `npm run harness:manifest` — Validates all Codegeist 2026 flagship modules (`app.rovo`, `rovo:agent`, `rovo:skill` + `SKILL.md`, `rovo:mcp`, `sql`, `read:graph:*`, zero external egress).
-- `npm run harness:scenarios` — Executes 6 realistic Fintech / HealthTech / ISO-27001 / Tamper / Drift end-to-end scenarios.
+- `npm test` — Deterministic unit & integration test suite (`12/12` passing across `tests/policies_and_crypto.test.js` + `tests/orchestrator_and_sql.test.js`) covering all 3 policy packs, Separation of Duties, `SHA3-256` hash chains, real NIST FIPS 204 `ML-DSA-65` signature generation/verification + 1-bit forgery detection, Post-Seal Drift, Teamwork Graph fallback, and Confluence XHTML XSS escaping.
+- `npm run harness:manifest` — Validates all `13/13` Codegeist 2026 flagship checks (`app.rovo`, `rovo:agent`, `rovo:skill` + `SKILL.md`, `rovo:mcp`, `sql`, `read:graph:*`, zero external egress, standalone `package.json`).
+- `npm run harness:scenarios` — Executes `6/6` realistic Fintech / HealthTech / ISO-27001 / `ML-DSA-65` Forgery / Post-Seal Drift end-to-end scenarios.
 
 ---
 

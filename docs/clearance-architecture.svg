@@ -38,8 +38,8 @@
   <text x="344" y="188" font-family="Arial, sans-serif" font-size="11" fill="#CBD5E1">PCI-DSS/SOC2 · HIPAA/FDA · ISO-27001</text>
 
   <rect x="332" y="218" width="280" height="58" rx="8" fill="#1E293B" stroke="#334155"/>
-  <text x="344" y="239" font-family="Consolas, monospace" font-size="11" font-weight="700" fill="#34D399">Canonical SHA-256 Chain &amp; Drift Guard</text>
-  <text x="344" y="258" font-family="Arial, sans-serif" font-size="11" fill="#CBD5E1">Evidence Hash + avi:jira:updated:issue</text>
+  <text x="344" y="239" font-family="Consolas, monospace" font-size="11" font-weight="700" fill="#34D399">Quantum-Safe SHA3-256 + ML-DSA-65</text>
+  <text x="344" y="258" font-family="Arial, sans-serif" font-size="11" fill="#CBD5E1">NIST FIPS 204 Seals + Post-Seal Drift</text>
 
   <rect x="332" y="288" width="280" height="64" rx="8" fill="#1E293B" stroke="#334155"/>
   <text x="344" y="309" font-family="Consolas, monospace" font-size="11" font-weight="700" fill="#FBBF24">Confluence Audit Dossier Publisher</text>

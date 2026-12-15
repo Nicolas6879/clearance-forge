@@ -1,4 +1,11 @@
-import { GENESIS_HASH, computeChainSealHash, verifyLedgerChain } from "../core/crypto.js";
+import {
+  GENESIS_HASH,
+  PQC_ALGORITHM,
+  computeChainSealHash,
+  generatePqSigningKeypair,
+  signSealWithMlDsa65,
+  verifyLedgerChain
+} from "../core/crypto.js";
 import { DEFAULT_POLICY_PACK, resolvePolicyPack } from "../core/policies.js";
 
 export const DDL_ATTESTATIONS = `
@@ -12,6 +19,9 @@ CREATE TABLE IF NOT EXISTS clearance_attestations (
   evidence_hash CHAR(64) NOT NULL,
   prev_hash CHAR(64) NOT NULL,
   seal_hash CHAR(64) NOT NULL,
+  pqc_algorithm VARCHAR(64) NOT NULL,
+  pqc_public_key TEXT NOT NULL,
+  pqc_signature TEXT NOT NULL,
   attested_by VARCHAR(128) NOT NULL,
   attested_at VARCHAR(40) NOT NULL,
   rationale VARCHAR(500) NOT NULL,
@@ -41,6 +51,7 @@ CREATE TABLE IF NOT EXISTS clearance_drift_events (
 `;
 
 let schemaInitialized = false;
+let fallbackProcessKeypair = null;
 
 async function getForgeSql() {
   const mod = await import("@forge/sql");
@@ -48,8 +59,48 @@ async function getForgeSql() {
 }
 
 /**
- * Ensures Forge SQL tables exist idempotently before reads/writes.
+ * Loads or generates a per-installation NIST FIPS 204 ML-DSA-65 signing keypair.
+ * Private key is persisted inside Atlassian Forge's encrypted secret storage (`storage.setSecret`)
+ * so it never leaves Atlassian and is never written to SQL or logs.
  */
+export async function getOrCreateSitePqKeypair(secretStore = null) {
+  const SK_KEY = "clearance_mldsa65_secret_v1";
+  const PK_KEY = "clearance_mldsa65_public_v1";
+
+  if (secretStore) {
+    let secretKeyB64 = await secretStore.getSecret(SK_KEY);
+    let publicKeyB64 = await secretStore.get(PK_KEY);
+    if (!secretKeyB64 || !publicKeyB64) {
+      const kp = generatePqSigningKeypair();
+      await secretStore.setSecret(SK_KEY, kp.secretKeyB64);
+      await secretStore.set(PK_KEY, kp.publicKeyB64);
+      secretKeyB64 = kp.secretKeyB64;
+      publicKeyB64 = kp.publicKeyB64;
+    }
+    return { algorithm: PQC_ALGORITHM, secretKeyB64, publicKeyB64 };
+  }
+
+  try {
+    const { storage } = await import("@forge/api");
+    let secretKeyB64 = await storage.getSecret(SK_KEY);
+    let publicKeyB64 = await storage.get(PK_KEY);
+    if (!secretKeyB64 || !publicKeyB64) {
+      const kp = generatePqSigningKeypair();
+      await storage.setSecret(SK_KEY, kp.secretKeyB64);
+      await storage.set(PK_KEY, kp.publicKeyB64);
+      secretKeyB64 = kp.secretKeyB64;
+      publicKeyB64 = kp.publicKeyB64;
+    }
+    return { algorithm: PQC_ALGORITHM, secretKeyB64, publicKeyB64 };
+  } catch {
+    // Fallback for local unit tests / harness when Forge secret storage runtime is absent
+    if (!fallbackProcessKeypair) {
+      fallbackProcessKeypair = generatePqSigningKeypair();
+    }
+    return fallbackProcessKeypair;
+  }
+}
+
 export async function ensureSchema(sqlClient = null) {
   if (schemaInitialized && !sqlClient) return;
   const client = sqlClient || (await getForgeSql()).sql;
@@ -98,6 +149,7 @@ export async function getLatestAttestation(issueKey, sqlClient = null) {
   const res = await client
     .prepare(
       `SELECT id, issue_key, project_key, policy_pack, score, verdict, evidence_hash, prev_hash, seal_hash,
+              pqc_algorithm, pqc_public_key, pqc_signature,
               attested_by, attested_at, rationale, confluence_page_id, confluence_page_url
        FROM clearance_attestations
        WHERE issue_key = ?
@@ -116,6 +168,7 @@ export async function getProjectLedger(projectKey, sqlClient = null) {
   const res = await client
     .prepare(
       `SELECT id, issue_key, project_key, policy_pack, score, verdict, evidence_hash, prev_hash, seal_hash,
+              pqc_algorithm, pqc_public_key, pqc_signature,
               attested_by, attested_at, rationale, confluence_page_id, confluence_page_url
        FROM clearance_attestations
        WHERE project_key = ?
@@ -132,7 +185,8 @@ export async function getProjectLedger(projectKey, sqlClient = null) {
 }
 
 /**
- * Appends a tamper-evident SHA-256 hash-chained attestation record for a project.
+ * Appends a tamper-evident SHA3-256 hash-chained + NIST FIPS 204 ML-DSA-65 post-quantum signed
+ * attestation record into Forge SQL.
  */
 export async function appendAttestation(
   {
@@ -147,7 +201,8 @@ export async function appendAttestation(
     confluencePageId = null,
     confluencePageUrl = null
   },
-  sqlClient = null
+  sqlClient = null,
+  secretStore = null
 ) {
   const cleanIssue = String(issueKey || "").trim().toUpperCase();
   const cleanProj = String(projectKey || cleanIssue.split("-")[0] || "").trim().toUpperCase();
@@ -156,10 +211,14 @@ export async function appendAttestation(
   await ensureSchema(sqlClient);
   const client = sqlClient || (await getForgeSql()).sql;
 
-  const headRes = await client
-    .prepare("SELECT seal_hash FROM clearance_attestations WHERE project_key = ? ORDER BY id DESC LIMIT 1")
-    .bindParams(cleanProj)
-    .execute();
+  const [headRes, kp] = await Promise.all([
+    client
+      .prepare("SELECT seal_hash FROM clearance_attestations WHERE project_key = ? ORDER BY id DESC LIMIT 1")
+      .bindParams(cleanProj)
+      .execute(),
+    getOrCreateSitePqKeypair(secretStore)
+  ]);
+
   const prevHash = headRes?.rows?.[0]?.seal_hash || GENESIS_HASH;
   const attestedAt = new Date().toISOString();
   const cleanRationale = String(rationale || "Verified via Clearance Readiness Gate").slice(0, 500);
@@ -178,12 +237,15 @@ export async function appendAttestation(
     rationale: cleanRationale
   });
 
+  const pqSig = signSealWithMlDsa65(sealHash, kp.secretKeyB64);
+
   await client
     .prepare(
       `INSERT INTO clearance_attestations
         (issue_key, project_key, policy_pack, score, verdict, evidence_hash, prev_hash, seal_hash,
+         pqc_algorithm, pqc_public_key, pqc_signature,
          attested_by, attested_at, rationale, confluence_page_id, confluence_page_url)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .bindParams(
       cleanIssue,
@@ -194,6 +256,9 @@ export async function appendAttestation(
       evidenceHash,
       prevHash,
       sealHash,
+      pqSig.algorithm,
+      kp.publicKeyB64,
+      pqSig.signatureB64,
       cleanActor,
       attestedAt,
       cleanRationale,
@@ -211,6 +276,10 @@ export async function appendAttestation(
     evidence_hash: evidenceHash,
     prev_hash: prevHash,
     seal_hash: sealHash,
+    pqc_algorithm: pqSig.algorithm,
+    pqc_public_key: kp.publicKeyB64,
+    pqc_signature: pqSig.signatureB64,
+    pqc_signature_bytes: pqSig.signatureBytes,
     attested_by: cleanActor,
     attested_at: attestedAt,
     rationale: cleanRationale,

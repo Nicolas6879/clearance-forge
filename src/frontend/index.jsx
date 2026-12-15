@@ -72,8 +72,8 @@ function IssueClearancePanel({ issueKey }) {
     if (res?.ok) {
       setBanner({
         type: "success",
-        title: "SHA-256 Attestation Sealed in Forge SQL",
-        body: `Chain seal ${res.attestation.seal_hash.slice(0, 16)}… recorded (${res.chainIntegrity.checkedCount} verified ledger records).`
+        title: "Quantum-Safe Seal Recorded in Forge SQL (SHA3-256 + ML-DSA-65)",
+        body: `Chain seal ${res.attestation.seal_hash.slice(0, 16)}… signed with NIST FIPS 204 ML-DSA-65 (${res.chainIntegrity.pqcVerifiedCount}/${res.chainIntegrity.checkedCount} PQC-verified records).`
       });
       setRationale("");
       await loadAudit(policyPack);
@@ -143,7 +143,7 @@ function IssueClearancePanel({ issueKey }) {
         <Inline spread="space-between" alignBlock="center">
           <Stack space="space.050">
             <Heading as="h3">CLEARANCE · Regulatory Change-Control Gate</Heading>
-            <Text>100% Runs on Atlassian · Teamwork Graph + Forge SQL SHA-256 Ledger + Rovo MCP</Text>
+            <Text>100% Runs on Atlassian · Teamwork Graph + Quantum-Safe Forge SQL (SHA3-256 + ML-DSA-65) + Rovo MCP</Text>
           </Stack>
           {ev && (
             <Inline space="space.100" alignBlock="center">
@@ -192,9 +192,9 @@ function IssueClearancePanel({ issueKey }) {
             appearance="information"
           >
             <Text>
-              Evidence Fingerprint (SHA-256): <Strong>{data.evidenceHash?.slice(0, 20)}…</Strong>
+              Evidence Fingerprint (SHA3-256): <Strong>{data.evidenceHash?.slice(0, 20)}…</Strong>
               {data.latestAttestation
-                ? ` · Last Sealed: ${data.latestAttestation.verdict} (${data.latestAttestation.seal_hash?.slice(0, 12)}…)`
+                ? ` · Last Sealed: ${data.latestAttestation.verdict} · ${data.latestAttestation.pqc_algorithm || "ML-DSA-65"} (${data.latestAttestation.seal_hash?.slice(0, 12)}…)`
                 : " · Status: Unsealed"}
             </Text>
           </SectionMessage>
@@ -221,7 +221,7 @@ function IssueClearancePanel({ issueKey }) {
           />
           <ButtonGroup>
             <Button appearance="primary" isDisabled={busy} onClick={handleSeal}>
-              Seal SHA-256 Attestation (Forge SQL)
+              Seal Quantum-Safe Attestation (ML-DSA-65)
             </Button>
             <Button appearance="default" isDisabled={busy} onClick={handlePublishDossier}>
               Publish Confluence Audit Dossier
@@ -339,7 +339,7 @@ function ProjectCommandCenter({ projectKey }) {
         </Inline>
 
         <SectionMessage
-          title={chainOk ? `Forge SQL SHA-256 Audit Ledger Integrity: VERIFIED (${data?.chainIntegrity?.checkedCount || 0} records)` : "WARNING: Forge SQL Ledger Integrity Mismatch!"}
+          title={chainOk ? `Forge SQL Quantum-Safe Ledger Integrity: VERIFIED (${data?.chainIntegrity?.checkedCount || 0} SHA3-256 + ${data?.chainIntegrity?.pqcVerifiedCount || 0} ML-DSA-65 FIPS 204 signatures)` : "WARNING: Forge SQL Quantum-Safe Ledger Integrity / ML-DSA-65 Signature Mismatch!"}
           appearance={chainOk ? "success" : "error"}
         >
           <Text>
