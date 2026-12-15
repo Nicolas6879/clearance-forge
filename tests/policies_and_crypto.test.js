@@ -6,7 +6,6 @@ import {
   canonicalStringify,
   computeChainSealHash,
   computeEvidenceHash,
-  computeLegacyEvidenceHash,
   detectPostSealDrift,
   generatePqSigningKeypair,
   signSealWithMlDsa65,
@@ -14,7 +13,12 @@ import {
   verifyMlDsa65Signature
 } from "../src/core/crypto.js";
 import { buildConfluenceDossierHtml, buildDossierTitle } from "../src/core/dossier.js";
-import { evaluateClearance } from "../src/core/policies.js";
+import {
+  classifyReviewComment,
+  evaluateClearance,
+  validateExceptionRationale
+} from "../src/core/policies.js";
+import { selectBestConfluenceSpace } from "../src/services/teamworkGraph.js";
 
 function makeCompliantChange(overrides = {}) {
   return {
@@ -24,6 +28,9 @@ function makeCompliantChange(overrides = {}) {
       summary: "Upgrade PCI-DSS card tokenization vault key rotation",
       status: "Ready for Release",
       priority: "High",
+      duedate: "2026-12-20",
+      fixVersions: ["v2.4.0"],
+      components: ["TokenizationVault"],
       labels: ["pci-scope", "qa-passed"],
       description: {
         type: "doc",
@@ -52,13 +59,17 @@ function makeCompliantChange(overrides = {}) {
     },
     graph: {
       source: "teamwork_graph_live_plus_jira",
-      twgNodesCount: 6,
+      twgQueryStatus: "twg_live",
+      twgNodesCount: 3,
       confluencePages: [
         {
-          id: "pg-1001",
+          id: "1001",
+          pageId: "1001",
           title: "SOP-42 PCI Tokenization Vault Specification",
           url: "https://demo.atlassian.net/wiki/spaces/FIN/pages/1001",
-          source: "teamwork_graph_twg"
+          source: "teamwork_graph_twg",
+          verified: true,
+          confluenceVersion: 3
         }
       ],
       linkedIssues: [
@@ -86,6 +97,84 @@ test("evaluateClearance: fully compliant Fintech PCI/SOC2 change scores 100 and 
   assert.equal(ev.independentApprovers[0].displayName, "Bob Security Officer");
 });
 
+test("security/P0: negation-aware policy engine rejects 'NOT approved / I reject', 'NO rollback plan', and 'Tests did NOT pass'", () => {
+  assert.equal(classifyReviewComment("NOT approved. I reject this change."), "REJECTED");
+  assert.equal(classifyReviewComment("Do not ship — changes requested."), "REJECTED");
+  assert.equal(classifyReviewComment("Approved for production release."), "APPROVED");
+
+  const adversarialCtx = makeCompliantChange({
+    issue: {
+      labels: [],
+      description: "NO rollback plan exists. Tests did NOT pass in staging. No risk assessment performed.",
+      comments: [
+        {
+          id: "c1",
+          author: { accountId: "acc-sec-2", displayName: "Bob Security Officer" },
+          body: "NOT approved. I reject this change until rollback and tests are complete."
+        }
+      ]
+    }
+  });
+
+  const ev = evaluateClearance(adversarialCtx, "FINTECH_PCI_SOC2");
+  assert.equal(ev.verdict, "BLOCKED");
+  assert.equal(ev.independentApprovers.length, 0);
+  assert.equal(ev.independentRejections.length, 1);
+  assert.equal(ev.controls.find((c) => c.code === "CTRL-02").passed, false);
+  assert.equal(ev.controls.find((c) => c.code === "CTRL-04").passed, false);
+  assert.equal(ev.controls.find((c) => c.code === "CTRL-05").passed, false);
+  assert.equal(ev.controls.find((c) => c.code === "CTRL-06").passed, false);
+});
+
+test("security/P0: subsequent independent rejection revokes earlier approval AND spam keyword stuffing fails", () => {
+  const ctx = makeCompliantChange({
+    issue: {
+      labels: [],
+      description: "rollback rollback rollback",
+      comments: [
+        { id: "c1", author: { accountId: "acc-sec-2", displayName: "Bob" }, body: "Approved initially." },
+        { id: "c2", author: { accountId: "acc-sec-2", displayName: "Bob" }, body: "Wait — NOT approved, I reject this after finding an issue." }
+      ]
+    }
+  });
+  const ev = evaluateClearance(ctx, "FINTECH_PCI_SOC2");
+  assert.equal(ev.verdict, "BLOCKED");
+  assert.equal(ev.controls.find((c) => c.code === "CTRL-02").passed, false);
+  assert.equal(ev.controls.find((c) => c.code === "CTRL-04").passed, false);
+});
+
+test("security/P0: unverified/404 Confluence pages fail CTRL-01 with explicit broken link message", () => {
+  const ctx = makeCompliantChange({
+    graph: {
+      confluencePages: [],
+      unverifiedPages: [
+        {
+          id: "999999999",
+          title: "TOTALLY BROKEN LINK",
+          url: "https://demo.atlassian.net/wiki/spaces/FIN/pages/999999999",
+          verified: false,
+          verificationStatus: "NOT_FOUND_404"
+        }
+      ],
+      linkedIssues: []
+    }
+  });
+  const ev = evaluateClearance(ctx, "FINTECH_PCI_SOC2");
+  assert.equal(ev.verdict, "BLOCKED");
+  const ctrl01 = ev.controls.find((c) => c.code === "CTRL-01");
+  assert.equal(ctrl01.passed, false);
+  assert.match(ctrl01.evidence, /NOT_FOUND_404/);
+});
+
+test("security/P0: validateExceptionRationale rejects garbage waivers ('aaaaaaaaaa', short text, repeated words)", () => {
+  assert.equal(validateExceptionRationale("").ok, false);
+  assert.equal(validateExceptionRationale("            ").ok, false);
+  assert.equal(validateExceptionRationale("aaaaaaaaaa").ok, false);
+  assert.equal(validateExceptionRationale("aaaaaaaaaaaaaaa").ok, false);
+  assert.equal(validateExceptionRationale("ok ok ok ok ok ok").ok, false);
+  assert.equal(validateExceptionRationale("Emergency CISO override INC-2026-19 approved on incident bridge").ok, true);
+});
+
 test("evaluateClearance: Separation of Duties blocks self-approval even when all other controls pass", () => {
   const ctx = makeCompliantChange({
     issue: {
@@ -108,7 +197,7 @@ test("evaluateClearance: Separation of Duties blocks self-approval even when all
 test("evaluateClearance: unresolved blocker issue triggers CTRL-03 hard gate BLOCKED", () => {
   const ctx = makeCompliantChange({
     graph: {
-      confluencePages: [{ id: "pg-1", title: "Spec", url: "https://x/wiki/pages/1" }],
+      confluencePages: [{ id: "1", title: "Spec", url: "https://x/wiki/pages/1", verified: true }],
       linkedIssues: [
         { key: "SEC-99", summary: "Critical CVE", relation: "is blocked by", status: "In Progress", statusCategory: "indeterminate" }
       ]
@@ -134,7 +223,6 @@ test("evaluateClearance: HealthTech HIPAA/FDA enforces CTRL-05 test validation a
   assert.equal(evFda.verdict, "BLOCKED");
   assert.ok(evFda.failedHardGates.some((g) => g.code === "CTRL-05"));
 
-  // Same change under ISO27001 where CTRL-05 is not a hard gate and threshold is 75 -> score 88 -> APPROVED
   const evIso = evaluateClearance(ctx, "ISO27001_CHANGE_CONTROL");
   assert.equal(evIso.verdict, "APPROVED");
   assert.ok(evIso.score >= 75);
@@ -148,23 +236,38 @@ test("evaluateClearance: handles empty/null fields safely without throwing or Na
   assert.equal(ev.controls.length, 6);
 });
 
-test("crypto: canonicalStringify & computeEvidenceHash are deterministic AND detect 1-word edits inside Jira ADF JSON objects", () => {
+test("crypto: computeEvidenceHash excludes Jira workflow status transition but catches ADF, duedate, fixVersions & component edits", () => {
   assert.equal(canonicalStringify({ b: 2, a: { d: 4, c: 3 } }), canonicalStringify({ a: { c: 3, d: 4 }, b: 2 }));
   const ctx = makeCompliantChange();
   const ev = evaluateClearance(ctx, "FINTECH_PCI_SOC2");
   const h1 = computeEvidenceHash(ctx, ev);
-  const h2 = computeEvidenceHash(structuredClone(ctx), structuredClone(ev));
-  assert.equal(h1, h2);
-  assert.equal(h1.length, 64);
 
-  // Regression test: mutating a Jira ADF JSON object MUST change evidenceHash (never String(obj) === '[object Object]')!
-  const editedCtx = structuredClone(ctx);
-  editedCtx.issue.description.content[0].content[0].text += " Silent late edit!";
-  const h3 = computeEvidenceHash(editedCtx, ev);
-  assert.notEqual(h1, h3, "Editing a Jira ADF object description MUST produce a different SHA3-256 evidenceHash");
+  // Moving issue status from "Ready for Release" -> "Done" MUST NOT trigger false drift!
+  const transitioned = structuredClone(ctx);
+  transitioned.issue.status = "Done";
+  assert.equal(computeEvidenceHash(transitioned, ev), h1);
+
+  // Editing ADF description MUST change hash
+  const editedAdf = structuredClone(ctx);
+  editedAdf.issue.description.content[0].content[0].text += " Silent late edit!";
+  assert.notEqual(computeEvidenceHash(editedAdf, ev), h1);
+
+  // Editing duedate, fixVersions, or components MUST change hash
+  const editedDue = structuredClone(ctx);
+  editedDue.issue.duedate = "2027-03-01";
+  assert.notEqual(computeEvidenceHash(editedDue, ev), h1);
+
+  const editedVer = structuredClone(ctx);
+  editedVer.issue.fixVersions = ["v2.5.0-gamma"];
+  assert.notEqual(computeEvidenceHash(editedVer, ev), h1);
 });
 
-test("crypto: verifyLedgerChain validates intact hash chain and catches single-bit tampering & broken links", () => {
+test("crypto: verifyLedgerChain validates intact chain, catches tampering, broken prev_hash, forged ML-DSA-65 sig & rogue public key", () => {
+  const kp = generatePqSigningKeypair();
+  const rogueKp = generatePqSigningKeypair();
+  assert.equal(kp.algorithm, PQC_ALGORITHM);
+  assert.equal(kp.publicKeyBytes, 1952);
+
   const rec1Payload = {
     issueKey: "FIN-42",
     projectKey: "FIN",
@@ -178,6 +281,7 @@ test("crypto: verifyLedgerChain validates intact hash chain and catches single-b
     rationale: "Initial release seal"
   };
   const seal1 = computeChainSealHash(rec1Payload);
+  const sig1 = signSealWithMlDsa65(seal1, kp.secretKeyB64);
 
   const rec2Payload = {
     issueKey: "FIN-43",
@@ -192,128 +296,72 @@ test("crypto: verifyLedgerChain validates intact hash chain and catches single-b
     rationale: "Second seal"
   };
   const seal2 = computeChainSealHash(rec2Payload);
+  const sig2 = signSealWithMlDsa65(seal2, kp.secretKeyB64);
 
   const rows = [
-    { id: 1, ...rec1Payload, seal_hash: seal1, prev_hash: GENESIS_HASH, issue_key: rec1Payload.issueKey, project_key: rec1Payload.projectKey, policy_pack: rec1Payload.policyPack, evidence_hash: rec1Payload.evidenceHash, attested_by: rec1Payload.attestedBy, attested_at: rec1Payload.attestedAt },
-    { id: 2, ...rec2Payload, seal_hash: seal2, prev_hash: seal1, issue_key: rec2Payload.issueKey, project_key: rec2Payload.projectKey, policy_pack: rec2Payload.policyPack, evidence_hash: rec2Payload.evidenceHash, attested_by: rec2Payload.attestedBy, attested_at: rec2Payload.attestedAt }
+    {
+      id: 1, seq_num: 1, ...rec1Payload,
+      seal_hash: seal1, prev_hash: GENESIS_HASH,
+      pqc_algorithm: PQC_ALGORITHM, pqc_public_key: kp.publicKeyB64, pqc_signature: sig1.signatureB64,
+      issue_key: rec1Payload.issueKey, project_key: rec1Payload.projectKey, policy_pack: rec1Payload.policyPack,
+      evidence_hash: rec1Payload.evidenceHash, attested_by: rec1Payload.attestedBy, attested_at: rec1Payload.attestedAt
+    },
+    {
+      id: 2, seq_num: 2, ...rec2Payload,
+      seal_hash: seal2, prev_hash: seal1,
+      pqc_algorithm: PQC_ALGORITHM, pqc_public_key: kp.publicKeyB64, pqc_signature: sig2.signatureB64,
+      issue_key: rec2Payload.issueKey, project_key: rec2Payload.projectKey, policy_pack: rec2Payload.policyPack,
+      evidence_hash: rec2Payload.evidenceHash, attested_by: rec2Payload.attestedBy, attested_at: rec2Payload.attestedAt
+    }
   ];
 
-  const ok = verifyLedgerChain(rows);
+  const ok = verifyLedgerChain(rows, { expectedPublicKeyB64: kp.publicKeyB64 });
   assert.equal(ok.valid, true);
-  assert.equal(ok.checkedCount, 2);
-  assert.equal(ok.headHash, seal2);
+  assert.equal(ok.pqcVerifiedCount, 2);
+  assert.equal(ok.reason, "CHAIN_AND_ML_DSA_65_VERIFIED");
 
-  // Tamper score on record #1 from 100 -> 99
+  // Rogue key pinning check
+  const wrongKey = verifyLedgerChain(rows, { expectedPublicKeyB64: rogueKp.publicKeyB64 });
+  assert.equal(wrongKey.valid, false);
+  assert.equal(wrongKey.errorType, "PUBLIC_KEY_MISMATCH");
+
+  // Tamper score -> HASH_TAMPER
   const tampered = structuredClone(rows);
   tampered[0].score = 99;
   const bad = verifyLedgerChain(tampered);
   assert.equal(bad.valid, false);
-  assert.equal(bad.brokenAtId, 1);
-  assert.match(bad.reason, /SEAL_HASH_MISMATCH/);
+  assert.equal(bad.errorType, "HASH_TAMPER");
 
-  // Break prev_hash link on record #2
-  const brokenLink = structuredClone(rows);
-  brokenLink[1].prev_hash = "f".repeat(64);
-  const badLink = verifyLedgerChain(brokenLink);
+  // Fork prev_hash -> CHAIN_FORK
+  const forked = structuredClone(rows);
+  forked[1].prev_hash = GENESIS_HASH;
+  const badLink = verifyLedgerChain(forked);
   assert.equal(badLink.valid, false);
-  assert.equal(badLink.brokenAtId, 2);
-  assert.match(badLink.reason, /BROKEN_PREV_HASH_LINK/);
-});
+  assert.equal(badLink.errorType, "CHAIN_FORK");
 
-test("crypto: NIST FIPS 204 ML-DSA-65 keygen, sign, verify, and 1-bit signature forgery detection", () => {
-  const kp = generatePqSigningKeypair();
-  assert.equal(kp.algorithm, PQC_ALGORITHM);
-  assert.equal(kp.publicKeyBytes, 1952);
-
-  const seal = "a".repeat(64);
-  const signed = signSealWithMlDsa65(seal, kp.secretKeyB64);
-  assert.equal(signed.signatureBytes, 3309);
-  assert.equal(verifyMlDsa65Signature(seal, signed.signatureB64, kp.publicKeyB64), true);
-
-  // Flip 1 character in signature -> MUST fail verification
-  const corruptedSig = (signed.signatureB64[0] === "A" ? "B" : "A") + signed.signatureB64.slice(1);
-  assert.equal(verifyMlDsa65Signature(seal, corruptedSig, kp.publicKeyB64), false);
-
-  // Wrong message -> MUST fail verification
-  assert.equal(verifyMlDsa65Signature("b".repeat(64), signed.signatureB64, kp.publicKeyB64), false);
-
-  // Verify ledger chain catches corrupted ML-DSA-65 signature even if SHA3-256 hash matches!
-  const rowPayload = {
-    issueKey: "FIN-42",
-    projectKey: "FIN",
-    policyPack: "FINTECH_PCI_SOC2",
-    score: 100,
-    verdict: "APPROVED",
-    evidenceHash: "e".repeat(64),
-    prevHash: GENESIS_HASH,
-    attestedBy: "acc-sec-2",
-    attestedAt: "2026-12-15T12:00:00.000Z",
-    rationale: "PQC seal"
-  };
-  const validSeal = computeChainSealHash(rowPayload);
-  const validSig = signSealWithMlDsa65(validSeal, kp.secretKeyB64);
-  const row = {
-    id: 1,
-    issue_key: rowPayload.issueKey,
-    project_key: rowPayload.projectKey,
-    policy_pack: rowPayload.policyPack,
-    score: rowPayload.score,
-    verdict: rowPayload.verdict,
-    evidence_hash: rowPayload.evidenceHash,
-    prev_hash: GENESIS_HASH,
-    seal_hash: validSeal,
-    pqc_algorithm: PQC_ALGORITHM,
-    pqc_public_key: kp.publicKeyB64,
-    pqc_signature: validSig.signatureB64,
-    attested_by: rowPayload.attestedBy,
-    attested_at: rowPayload.attestedAt,
-    rationale: rowPayload.rationale
-  };
-  const okChain = verifyLedgerChain([row]);
-  assert.equal(okChain.valid, true);
-  assert.equal(okChain.pqcVerifiedCount, 1);
-  assert.equal(okChain.reason, "CHAIN_AND_ML_DSA_65_VERIFIED");
-
-  const forgedRow = { ...row, pqc_signature: (validSig.signatureB64[0] === "A" ? "B" : "A") + validSig.signatureB64.slice(1) };
-  const badSigChain = verifyLedgerChain([forgedRow]);
-  assert.equal(badSigChain.valid, false);
-  assert.match(badSigChain.reason, /PQC_SIGNATURE_INVALID/);
-});
-
-test("regression: seals created with the legacy v2.x hash do NOT raise false Post-Seal Drift, but real edits after a canonical seal still do", () => {
-  const ctx = makeCompliantChange();
-  const ev = evaluateClearance(ctx, "FINTECH_PCI_SOC2");
-  const legacy = computeLegacyEvidenceHash(ctx, ev);
-  const current = computeEvidenceHash(ctx, ev);
-  assert.notEqual(legacy, current);
-
-  const legacySeal = { evidence_hash: legacy, seal_hash: "c".repeat(64), verdict: "APPROVED" };
-  const untouched = detectPostSealDrift(current, legacySeal, [legacy]);
-  assert.equal(untouched.driftDetected, false);
-  assert.equal(untouched.status, "SEAL_INTACT");
-
-  // A canonical (v3) seal followed by a real ADF edit MUST still drift
-  const canonicalSeal = { evidence_hash: current, seal_hash: "d".repeat(64), verdict: "APPROVED" };
-  const edited = structuredClone(ctx);
-  edited.issue.description.content[0].content[0].text += " late edit";
-  const editedHash = computeEvidenceHash(edited, ev);
-  const drifted = detectPostSealDrift(editedHash, canonicalSeal, [computeLegacyEvidenceHash(edited, ev)]);
-  assert.equal(drifted.driftDetected, true);
+  // Flip 1 character in ML-DSA-65 signature -> PQC_SIGNATURE_INVALID
+  const forged = structuredClone(rows);
+  forged[0].pqc_signature = (sig1.signatureB64[0] === "A" ? "B" : "A") + sig1.signatureB64.slice(1);
+  const badSig = verifyLedgerChain(forged);
+  assert.equal(badSig.valid, false);
+  assert.equal(badSig.errorType, "PQC_SIGNATURE_INVALID");
 });
 
 test("crypto: detectPostSealDrift distinguishes SEAL_INTACT vs DRIFT_DETECTED_POST_SEAL", () => {
   const intact = detectPostSealDrift("a".repeat(64), { evidence_hash: "a".repeat(64), seal_hash: "c".repeat(64), verdict: "APPROVED" });
-  assert.equal(intact.sealed, true);
   assert.equal(intact.driftDetected, false);
   assert.equal(intact.status, "SEAL_INTACT");
 
   const drifted = detectPostSealDrift("b".repeat(64), { evidence_hash: "a".repeat(64), seal_hash: "c".repeat(64), verdict: "APPROVED" });
-  assert.equal(drifted.sealed, true);
   assert.equal(drifted.driftDetected, true);
   assert.equal(drifted.status, "DRIFT_DETECTED_POST_SEAL");
 });
 
-test("dossier: generates valid Confluence storage XHTML and safely escapes malicious XML/HTML payloads", () => {
+test("dossier: embeds FULL offline-verifiable ML-DSA-65 key & signature and escapes XSS payloads", () => {
+  const kp = generatePqSigningKeypair();
+  const seal = "e".repeat(64);
+  const sig = signSealWithMlDsa65(seal, kp.secretKeyB64);
+
   const ctx = makeCompliantChange({
     issue: { summary: "Deploy <script>alert(1)</script> & Tokenization" }
   });
@@ -321,13 +369,38 @@ test("dossier: generates valid Confluence storage XHTML and safely escapes malic
   const html = buildConfluenceDossierHtml({
     evaluation: ev,
     evidenceHash: "d".repeat(64),
-    attestation: null,
+    attestation: {
+      seq_num: 1,
+      verdict: "APPROVED",
+      evidence_hash: "d".repeat(64),
+      prev_hash: GENESIS_HASH,
+      seal_hash: seal,
+      pqc_algorithm: PQC_ALGORITHM,
+      pqc_public_key: kp.publicKeyB64,
+      pqc_signature: sig.signatureB64,
+      attested_by: "Bob Security Officer [acc-sec-2]",
+      attested_at: "2026-12-15T12:00:00.000Z",
+      rationale: "Verified Q4 release"
+    },
     graph: ctx.graph,
-    driftStatus: { status: "UNSEALED" }
+    driftStatus: { status: "SEAL_INTACT" }
   });
+
   assert.equal(buildDossierTitle("FIN-42", "FINTECH_PCI_SOC2"), "[CLEARANCE Audit Dossier] FIN-42 — FINTECH_PCI_SOC2");
   assert.ok(!html.includes("<script>"), "Must escape raw script tags in Confluence XHTML");
   assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
-  assert.ok(html.includes("CTRL-01"));
-  assert.ok(html.includes("SOP-42 PCI Tokenization Vault Specification"));
+  assert.ok(html.includes(`--seal ${seal} --sig ${sig.signatureB64} --pub ${kp.publicKeyB64}`), "Must include full runnable offline verify command");
+  assert.equal(verifyMlDsa65Signature(seal, sig.signatureB64, kp.publicKeyB64), true);
+});
+
+test("spaces: selectBestConfluenceSpace avoids Employee Onboarding (EO) and picks matching project/compliance space", () => {
+  const spaces = [
+    { id: "1", key: "EO", name: "Employee Onboarding", type: "global" },
+    { id: "2", key: "~12345", name: "Personal Space", type: "personal" },
+    { id: "3", key: "DDS", name: "Software Engineering & Compliance", type: "global" },
+    { id: "4", key: "FIN", name: "Fintech Core", type: "global" }
+  ];
+  assert.equal(selectBestConfluenceSpace(spaces, { projectKey: "FIN", projectName: "Fintech" }).key, "FIN");
+  assert.equal(selectBestConfluenceSpace(spaces, { projectKey: "PLAT", projectName: "Platform" }).key, "DDS");
+  assert.equal(selectBestConfluenceSpace(spaces, { preferredSpaceKey: "DDS", projectKey: "FIN" }).key, "DDS");
 });

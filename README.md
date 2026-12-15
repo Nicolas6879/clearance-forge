@@ -12,26 +12,24 @@
 [![Forge SQL](https://img.shields.io/badge/Forge%20SQL-SHA3--256%20%2B%20ML--DSA--65-059669)](./src/services/ledger.js)
 [![Post-Quantum](https://img.shields.io/badge/NIST%20FIPS%20204-ML--DSA--65%20Verified-0B1215)](./src/core/crypto.js)
 
-> **One-sentence pitch:** *CLEARANCE verifies in Atlassian's Teamwork Graph whether a regulated change (Fintech PCI/SOC2, HealthTech HIPAA/FDA, ISO-27001) has complete Jira ↔ Confluence ↔ independent-approver evidence, seals a tamper-evident quantum-safe attestation (`SHA3-256` + NIST FIPS 204 `ML-DSA-65`) in Forge SQL, catches post-seal drift automatically, and exposes the release gate via Rovo Agent, reusable `rovo:skill`, and Atlassian MCP (`rovo:mcp`) — with zero data ever leaving Atlassian.*
+> **One-sentence pitch:** *CLEARANCE verifies across Atlassian's Teamwork Graph, Jira, and live Confluence REST v2 APIs whether a regulated change (Fintech PCI/SOC2, HealthTech HIPAA/FDA, ISO-27001) has complete, negation-checked, independent-approver evidence, seals a fork-proof quantum-safe attestation (`SHA3-256` + NIST FIPS 204 `ML-DSA-65`) in Forge SQL, catches post-seal drift automatically, and exposes the release gate via `jira:workflowValidator`, Rovo Agent, reusable `rovo:skill`, and Atlassian MCP (`rovo:mcp`) — with zero data ever leaving Atlassian.*
 
 ---
 
 ## Why CLEARANCE Exists (Specialized Industries · *"Build with context. Ship with confidence."*)
 
-In **Financial Services (PCI-DSS v4.0 / SOC2 Type II)**, **Healthcare & Life Sciences (HIPAA / FDA 21 CFR Part 11)**, and **Regulated Operations (ISO/IEC 27001 A.8.32)**, shipping a single change without traceable evidence between Jira, approved Confluence SOPs, and an independent human sign-off causes compliance findings, failed audits, or multi-week release freezes.
+In **Financial Services (PCI-DSS v4.0 / SOC2 Type II)**, **Healthcare & Life Sciences (HIPAA / FDA 21 CFR Part 11)**, and **Regulated Operations (ISO/IEC 27001 A.8.32)**, shipping a single change without traceable evidence between Jira, active published Confluence SOPs, and an affirmative independent human sign-off causes compliance findings, failed audits, or multi-week release freezes.
 
-Teams still audit releases manually in spreadsheets—and when someone quietly edits a Jira ticket *after* sign-off, nobody notices until an auditor asks six months later.
+Teams still audit releases manually in spreadsheets—and when someone quietly edits a Jira ticket *after* sign-off (description, fix version, component, due date, or linked spec), nobody notices until an auditor asks six months later.
 
-**CLEARANCE** turns Atlassian's connected context into an **autonomous, zero-egress regulatory release gate**:
+**CLEARANCE v4.0** turns Atlassian's connected context into an **autonomous, zero-egress regulatory release gate**:
 
-1. **Teamwork Graph Context Tracing (`/gateway/api/graphql/twg` + Jira/Confluence Fusion):** Automatically traces every Jira issue to linked Confluence specifications/SOPs, unresolved blocking dependencies, and distinct human approvers—enforcing strict **Separation of Duties (Approver ≠ Author/Assignee)**.
-2. **Quantum-Safe Forge SQL Ledger (`@forge/sql` + NIST FIPS 202 `SHA3-256` + NIST FIPS 204 `ML-DSA-65`):** Because regulated audit records in Finance, Healthcare, and Defense must stay legally verifiable for 7–15 years (*"Harvest Now, Forge Later"*), CLEARANCE computes a canonical **`SHA3-256`** hash-chained seal AND signs every record with a real **NIST FIPS 204 `ML-DSA-65` (CRYSTALS-Dilithium Level 3)** 3,309-byte post-quantum digital signature (pure JS via `@noble/post-quantum`, private key encrypted inside Forge `storage.setSecret()`). Every ledger read cryptographically verifies both the hash chain AND every ML-DSA-65 signature!
-3. **Automatic Post-Seal Drift Detection (`avi:jira:updated:issue`):** If anyone edits a ticket after it was sealed, CLEARANCE detects the evidence hash mismatch automatically, flags **`DRIFT_DETECTED_POST_SEAL`**, and records a forensic drift event in Forge SQL.
-4. **Rovo Agent + Reusable Rovo Skill + Atlassian MCP (`rovo:agent`, `rovo:skill`, `rovo:mcp`):**
-   - Ask **Clearance Auditor** (`rovo:agent`) right inside Jira/Rovo to audit, seal, or publish a Confluence Audit Dossier.
-   - Let other enterprise Rovo agents reuse **`skills/clearance-audit-skill/SKILL.md`** (`rovo:skill`).
-   - Let external AI agents (Claude, Cursor, CI/CD release pipelines) query **`clearance-mcp-server`** (`rovo:mcp`) before shipping!
-5. **1-Click Confluence Audit Dossier:** Generates an auditor-ready Confluence Storage Format dossier with the 6-control scorecard, Separation of Duties proof, Teamwork Graph links, and SHA-256 seal hash—and links the page back into Jira to close the graph loop.
+1. **Verified Context Graph (`/gateway/api/graphql/twg` + Live Confluence REST v2 Verification):** Traces every Jira issue to linked Confluence specifications/SOPs, verifies via `GET /wiki/api/v2/pages/{pageId}` that every spec actually exists (`HTTP 200`, `status = current` — rejecting 404/broken/draft links and excluding generated Audit Dossiers from self-validation), inspects Teamwork Graph responses honestly (never claiming `twg_live` on GraphQL errors), and enforces negation-aware **Separation of Duties (Approver ≠ Author/Assignee; explicit rejections revoke prior approvals)**.
+2. **Fork-Proof Quantum-Safe Forge SQL Ledger (`@forge/sql` + NIST FIPS 202 `SHA3-256` + NIST FIPS 204 `ML-DSA-65`):** Uses contiguous per-project sequence numbers (`seq_num: #1, #2, #3…`) enforced by database-level `UNIQUE(project_key, seq_num)` and `UNIQUE(project_key, prev_hash)` constraints with idempotent retry so concurrent clicks can never fork the hash chain. Every record is signed with a real **NIST FIPS 204 `ML-DSA-65`** (3,309-byte) post-quantum digital signature (pure JS via `@noble/post-quantum`, private key encrypted inside Forge `storage.setSecret()`) and verified against the site's pinned public key on every read.
+3. **Automatic Post-Seal Drift Detection (`avi:jira:updated:issue`) + Physical Workflow Gate (`jira:workflowValidator`):** Computes an identity-invariant `SHA3-256` fingerprint (excluding workflow `status` transitions so moving `Ready → Done` never causes false drift, while catching silent edits to ADF description, `duedate`, `fixVersions`, `components`, labels, comments, or linked Confluence specs). On drift, CLEARANCE flags **`DRIFT_DETECTED_POST_SEAL`**, records a forensic drift event in Forge SQL, adds the `clearance-drift-detected` label, posts a deduplicated forensic Jira comment, and blocks transitions when `CLEARANCE Quantum-Safe Release Gate` is wired into the project workflow.
+4. **Role-Enforced Zero-Trust Guardrails (`ADMINISTER_PROJECTS`):** Only Jira Project Administrators can change the project compliance policy pack, configure the target Confluence Dossier space, or record an emergency `NON_COMPLIANT_EXCEPTION` (which also requires a substantive `>= 15`-character, `>= 3`-distinct-word justification and is blocked by default in the Workflow Validator).
+5. **Rovo Agent + Reusable Rovo Skill + Atlassian MCP (`rovo:agent`, `rovo:skill`, `rovo:mcp`):** Exposes 5 native Forge actions to Rovo Chat, other enterprise Rovo agents via `skills/clearance-audit-skill/SKILL.md`, and external AI/CI clients via `clearance-mcp-server`.
+6. **1-Click Offline-Verifiable Confluence Audit Dossier:** Intelligently routes dossiers to the configured or matching compliance/project Confluence space (avoiding onboarding/personal spaces), performs idempotent versioned updates (`v1 → v2 → v3`), and embeds the **full `ML-DSA-65` public key, signature, and copy-pasteable `node harness/verify-seal.mjs` command** inside an expandable macro for 100% offline zero-trust verification.
 
 ---
 
@@ -41,18 +39,18 @@ Teams still audit releases manually in spreadsheets—and when someone quietly e
 
 ---
 
-## Regulated Industry Policy Packs (6 Deterministic Controls)
+## Regulated Industry Policy Packs (6 Negation-Aware Deterministic Controls)
 
 | Control | Requirement | Hard Gate |
 | :--- | :--- | :--- |
-| **`CTRL-01`** | Linked Confluence Spec / SOP verified in Teamwork Graph | Fintech PCI/SOC2 · HealthTech HIPAA/FDA |
-| **`CTRL-02`** | **Separation of Duties** (Independent Approver ≠ Author/Assignee) | **ALL Policy Packs** |
+| **`CTRL-01`** | Active, published Confluence Spec / SOP verified (`HTTP 200`, `status=current`, non-dossier) | Fintech PCI/SOC2 · HealthTech HIPAA/FDA |
+| **`CTRL-02`** | **Separation of Duties** (Affirmative Independent Approver ≠ Author/Assignee; zero active rejections) | **ALL Policy Packs** |
 | **`CTRL-03`** | **Zero Unresolved Blockers** (`is blocked by` issues must be Done) | **ALL Policy Packs** |
-| **`CTRL-04`** | Documented Rollback / Backout Contingency Plan | Scored Control |
-| **`CTRL-05`** | QA / UAT / CI / IQ-OQ-PQ Validation Test Evidence | HealthTech HIPAA/FDA Hard Gate |
-| **`CTRL-06`** | Explicit Risk & Regulatory Scope Classification | Scored Control |
+| **`CTRL-04`** | Affirmative Rollback / Backout Contingency Plan (negation-aware) | Scored Control |
+| **`CTRL-05`** | Affirmative QA / UAT / CI / IQ-OQ-PQ Validation Test Evidence (negation-aware) | HealthTech HIPAA/FDA Hard Gate |
+| **`CTRL-06`** | Explicit Risk & Regulatory Scope Classification (negation-aware) | Scored Control |
 
-> Any failing **Hard Gate** caps the score at `<= 64` (transparently displaying raw vs. capped score) and forces verdict **`BLOCKED`**—preventing cosmetic controls from ever bypassing mandatory compliance rules. Sealing a `BLOCKED` change is rejected unless an executive provides a written exception rationale (`>= 10` characters), permanently stamped in the quantum-safe ledger as **`NON_COMPLIANT_EXCEPTION`** (amber warning, never green approval).
+> Any failing **Hard Gate** caps the score at `<= 64` (displaying raw vs. capped score) and forces verdict **`BLOCKED`**. Recording a `NON_COMPLIANT_EXCEPTION` requires Jira **`ADMINISTER_PROJECTS`** permission AND a substantive justification (`>= 15` chars, `>= 3` distinct words, `>= 6` unique characters), stamped in amber and blocked by default in the Workflow Validator.
 
 ---
 
@@ -60,25 +58,36 @@ Teams still audit releases manually in spreadsheets—and when someone quietly e
 
 | Action Key | Verb | Purpose |
 | :--- | :---: | :--- |
-| `check-release-clearance` | `GET` | Runs full 6-control evaluation, Teamwork Graph check, SHA-256 hash & post-seal drift status |
-| `trace-context-graph` | `GET` | Traverses Teamwork Graph (`/graphql/twg`) + Jira/Confluence links and returns typed nodes & edges |
-| `record-audit-attestation` | `CREATE` | Appends a tamper-evident, hash-chained SHA-256 attestation into Forge SQL |
-| `generate-compliance-dossier` | `CREATE` | Publishes an auditor-ready Confluence Audit Dossier page and back-links it to Jira |
-| `list-project-readiness` | `GET` | Audits active project issues and verifies full Forge SQL SHA-256 chain integrity |
+| `check-release-clearance` | `GET` | Runs full 6-control negation-aware evaluation, Confluence v2 verification, `SHA3-256` hash & post-seal drift check |
+| `trace-context-graph` | `GET` | Traverses Teamwork Graph (`/graphql/twg`) + verified Jira/Confluence links and returns honest provenance & typed nodes/edges |
+| `record-audit-attestation` | `CREATE` | Appends a fork-proof, sequential, hash-chained `SHA3-256` + `ML-DSA-65` attestation into Forge SQL |
+| `generate-compliance-dossier` | `CREATE` | Publishes or updates (idempotent versioning) an offline-verifiable Confluence Audit Dossier and back-links it to Jira |
+| `list-project-readiness` | `GET` | Audits recent project issues, verifies Forge SQL `SHA3-256` + `ML-DSA-65` chain + site public key pinning |
 
 ---
 
-## Verification, Tests & Judge Harness (Zero External Dependencies Required)
+## Enabling the Physical Jira Workflow Gate (`jira:workflowValidator`)
 
-Run the complete test suite + manifest compliance harness + 6 regulated industry end-to-end audit scenarios in 1 second:
+Jira Forge `workflowValidator` modules are activated per workflow transition by a Project Administrator:
+1. Open **Project Settings → Workflows** and edit your release workflow.
+2. Select the release transition (e.g., **In Review → Done** or **Ready for Release → Released**).
+3. Click **Validators → Add validator → `CLEARANCE Quantum-Safe Release Gate`**.
+4. Publish the workflow. Any unsealed, drifted (`DRIFT_DETECTED_POST_SEAL`), or non-compliant (`NON_COMPLIANT_EXCEPTION`) transition is physically rejected by Jira.
+
+---
+
+## Verification, Tests & Offline Zero-Trust Verifier
+
+Run the complete test suite + manifest compliance harness + 6 regulated industry end-to-end audit scenarios + offline ML-DSA-65 verifier:
 
 ```bash
 npm run verify
 ```
 
-- `npm test` — Deterministic unit & integration test suite (`15/15` passing across `tests/policies_and_crypto.test.js` + `tests/orchestrator_and_sql.test.js`) covering all 3 policy packs, Separation of Duties, `SHA3-256` hash chains, real NIST FIPS 204 `ML-DSA-65` signature generation/verification + 1-bit forgery detection, canonical Jira ADF Post-Seal Drift + legacy-seal compatibility, Forge SQL `executeDDL` guard, dossier self-validation immunity, idempotent Confluence dossier versioning, and Confluence XHTML XSS escaping.
-- `npm run harness:manifest` — Validates all `13/13` Codegeist 2026 flagship checks (`app.rovo`, `rovo:agent`, `rovo:skill` + `SKILL.md`, `rovo:mcp`, `sql`, `read:graph:*`, zero external egress, standalone `package.json`).
-- `npm run harness:scenarios` — Executes `6/6` realistic Fintech / HealthTech / ISO-27001 / `ML-DSA-65` Forgery / Post-Seal Drift end-to-end scenarios.
+- `npm test` — `22/22` passing deterministic & adversarial security tests (`tests/policies_and_crypto.test.js` + `tests/orchestrator_and_sql.test.js`) covering negation attacks (`NOT approved / I reject`, `NO rollback plan`, `Tests did NOT pass`), broken 404 Confluence links, concurrent triple-click Forge SQL race safety, `ADMINISTER_PROJECTS` RBAC enforcement, low-entropy waiver rejection, identity-invariant trigger vs. panel hashing, GraphQL error honesty, workflow validator gating, smart Confluence space routing, and XSS escaping.
+- `npm run harness:manifest` — Validates all `14/14` Codegeist 2026 flagship checks (`app.rovo`, `jira:workflowValidator`, `rovo:agent`, `rovo:skill` + `SKILL.md`, `rovo:mcp`, `sql`, `read:graph:*`, zero external egress, standalone `package.json`).
+- `npm run harness:scenarios` — Executes `6/6` Fintech / HealthTech / ISO-27001 / `ML-DSA-65` Forgery / Post-Seal Drift end-to-end scenarios.
+- `npm run harness:seal` — Runs the standalone offline NIST FIPS 204 `ML-DSA-65` verifier (`node harness/verify-seal.mjs --seal <hex> --sig <b64> --pub <b64>`), which works directly with the full cryptographic material embedded in every published Confluence Audit Dossier.
 
 ---
 
@@ -90,6 +99,6 @@ npm install -g @forge/cli@latest
 forge login
 forge site provision    # Free 90-day Enterprise Jira + Confluence + Rovo dev site
 forge register          # Registers your app ID in manifest.yml
-forge deploy
-forge install           # Install on Jira & Confluence
+forge deploy -e production
+forge install -e production   # Install on Jira & Confluence
 ```

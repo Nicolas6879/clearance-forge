@@ -108,9 +108,18 @@ export function resolvePolicyPack(packId) {
 }
 
 const APPROVAL_SIGNAL_RE = /\b(approved|lgtm|sign[- ]?off|signed off|clearance granted|peer reviewed|qa passed|verified for release|aprobado|visto bueno)\b/i;
-const ROLLBACK_SIGNAL_RE = /\b(rollback|roll[- ]?back|revert plan|backout|back[- ]?out|fallback plan|feature flag off|reversi[oó]n|plan de contingencia)\b/i;
-const TEST_SIGNAL_RE = /\b(test(?:s|ed|ing)? pass(?:ed|ing)?|qa verified|uat signed|ci green|regression pass|unit test|integration test|iq\/oq\/pq|validation protocol|pruebas aprobadas)\b/i;
-const RISK_SIGNAL_RE = /\b(risk(?: level| score| assessment)?|impact analysis|blast radius|low risk|medium risk|high risk|critical risk|phi|pii|pci scope|hipaa impact|an[aá]lisis de riesgo)\b/i;
+const REJECTION_SIGNAL_RE = /\b(reject(?:ed|s|ing)?|not approved|unapproved|disapproved|denied|deny|do not (?:ship|merge|release|approve)|changes requested|block(?:ed|ing)? release|rechazad[oa]|rechazo|no aprobado)\b/i;
+const ROLLBACK_SIGNAL_RE = /\b(rollback|roll[- ]?back|revert plan|revert\s+\w+|backout|back[- ]?out|fallback plan|feature flag off|reversi[oó]n|plan de contingencia|restore snapshot|reflash)\b/i;
+const TEST_SIGNAL_RE = /\b(test(?:s|ed|ing)?\s+(?:pass(?:ed|ing)?|green|verified|complete[d]?)|qa (?:verified|passed)|uat (?:signed|passed|verified)|ci green|regression pass(?:ed)?|unit tests? pass(?:ed)?|integration tests? pass(?:ed)?|iq\/oq\/pq|validation (?:protocol|passed)|pruebas aprobadas)\b/i;
+const RISK_SIGNAL_RE = /\b(risk(?: level| score| assessment| tier)?|impact analysis|blast radius|low risk|medium risk|high risk|critical risk|phi|pii|pci (?:scope|impact)|hipaa impact|an[aá]lisis de riesgo)\b/i;
+
+// Negation & non-evidence markers that invalidate a matched clause
+const CLAUSE_NEGATION_RE = /\b(not|no|never|without|missing|none|lack(?:s|ing)?|zero|fail(?:ed|s|ing)?|reject(?:ed|s|ing)?|denied|deny|declined|unapproved|disapproved|pending|tbd|todo|n\/a|didn['’]?t|don['’]?t|doesn['’]?t|isn['’]?t|aren['’]?t|wasn['’]?t|weren['’]?t|won['’]?t|cannot|can['’]?t|skip(?:ped)?|omitted|sin|ning[uú]n|rechazad[oa]|rechazo|fall[oó]|pendiente)\b/i;
+
+// Explicit anti-evidence phrases that override earlier weak matches in the same field
+const NEGATED_ROLLBACK_RE = /\b(no|without|missing|zero|skipped|tbd|none)\s+(?:\w+\s+){0,2}(rollback|roll[- ]?back|backout|revert|fallback|contingency)\b|\b(rollback|backout|revert)\s+(?:plan\s+)?(?:is\s+)?(not|missing|none|tbd|n\/a|unavailable|skipped)\b/i;
+const NEGATED_TEST_RE = /\b(tests?|qa|uat|ci|validation|regression)\s+(?:did\s+not|didn['’]?t|have\s+not|haven['’]?t|not|never|failed|failing)\s*(?:pass|passed|run|complete|verified|green)?\b|\b(no|without|missing|zero|failed|skipped)\s+(?:\w+\s+){0,2}(test(?:s|ing)?|qa|uat|ci|validation)\b/i;
+const NEGATED_RISK_RE = /\b(no|without|missing|skipped|pending|tbd)\s+(?:\w+\s+){0,2}(risk(?: assessment| analysis)?|impact analysis|blast radius)\b/i;
 
 function flattenText(input) {
   if (!input) return "";
@@ -125,6 +134,78 @@ function flattenText(input) {
   return String(input);
 }
 
+/**
+ * Splits text into sentence/clause units for negation-aware evaluation.
+ */
+export function splitClauses(text) {
+  return String(text || "")
+    .split(/[\r\n.!?;]+|\b(?:but|however|although|except)\b/i)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+}
+
+/**
+ * Rejects keyword-stuffing spam ("rollback rollback rollback") by requiring >= 2 distinct words.
+ */
+function hasSubstantiveWords(clause, minUniqueWords = 2) {
+  const words = String(clause || "")
+    .toLowerCase()
+    .match(/[a-z0-9áéíóúñ]{2,}/g) || [];
+  return new Set(words).size >= minUniqueWords;
+}
+
+/**
+ * Evaluates whether text contains a genuine affirmative signal that is NOT negated
+ * in its clause and NOT contradicted by an explicit anti-evidence statement.
+ */
+export function evaluateSignalEvidence(text, signalRe, negatedOverrideRe = null, { minUniqueWords = 2 } = {}) {
+  const raw = String(text || "");
+  if (!raw.trim()) return { matched: false, negated: false, matchedClause: null };
+
+  const clauses = splitClauses(raw);
+  let sawNegated = false;
+
+  for (const clause of clauses) {
+    if (negatedOverrideRe && negatedOverrideRe.test(clause)) {
+      sawNegated = true;
+      continue;
+    }
+    if (!signalRe.test(clause)) continue;
+    if (CLAUSE_NEGATION_RE.test(clause)) {
+      sawNegated = true;
+      continue;
+    }
+    if (!hasSubstantiveWords(clause, minUniqueWords)) {
+      continue;
+    }
+    // If an explicit override negation exists anywhere in the same source, do not allow contradiction to silently pass
+    if (negatedOverrideRe && negatedOverrideRe.test(raw)) {
+      return { matched: false, negated: true, matchedClause: null };
+    }
+    return { matched: true, negated: false, matchedClause: clause.slice(0, 140) };
+  }
+
+  return { matched: false, negated: sawNegated, matchedClause: null };
+}
+
+/**
+ * Classifies a single Jira review comment as "APPROVED", "REJECTED", or "NEUTRAL"
+ * using strict negation-aware clause inspection.
+ */
+export function classifyReviewComment(commentText) {
+  const text = String(commentText || "").trim();
+  if (!text) return "NEUTRAL";
+  if (REJECTION_SIGNAL_RE.test(text)) return "REJECTED";
+
+  const clauses = splitClauses(text);
+  for (const clause of clauses) {
+    if (!APPROVAL_SIGNAL_RE.test(clause)) continue;
+    if (CLAUSE_NEGATION_RE.test(clause)) return "REJECTED";
+    return "APPROVED";
+  }
+  return "NEUTRAL";
+}
+
 function isDoneStatus(statusName = "", statusCategory = "") {
   const cat = String(statusCategory || "").toLowerCase();
   if (cat === "done") return true;
@@ -132,8 +213,29 @@ function isDoneStatus(statusName = "", statusCategory = "") {
 }
 
 /**
- * Deterministic regulatory readiness evaluator.
- * Evaluates a normalized ChangeContext (built from Teamwork Graph + Jira + Confluence)
+ * Validates that an admin exception rationale is genuine human justification,
+ * rejecting empty strings, whitespace, or low-entropy junk like "aaaaaaaaaa".
+ */
+export function validateExceptionRationale(rationale) {
+  const clean = String(rationale || "").trim();
+  if (clean.length < 15) {
+    return { ok: false, reason: "Exception rationale must be at least 15 characters." };
+  }
+  const words = clean.toLowerCase().match(/[a-z0-9áéíóúñ]{2,}/g) || [];
+  const uniqueWords = new Set(words);
+  if (uniqueWords.size < 3) {
+    return { ok: false, reason: "Exception rationale must contain at least 3 distinct words (repeated characters or filler rejected)." };
+  }
+  const uniqueChars = new Set(clean.toLowerCase().replace(/\s+/g, "").split(""));
+  if (uniqueChars.size < 6) {
+    return { ok: false, reason: "Exception rationale has insufficient entropy (must describe a real business/incident justification)." };
+  }
+  return { ok: true, clean };
+}
+
+/**
+ * Deterministic, negation-aware regulatory readiness evaluator.
+ * Evaluates a normalized ChangeContext (built from Teamwork Graph + Jira + Confluence API v2 verification)
  * against a strict regulated industry policy pack.
  */
 export function evaluateClearance(changeContext, policyPackId = DEFAULT_POLICY_PACK) {
@@ -142,61 +244,69 @@ export function evaluateClearance(changeContext, policyPackId = DEFAULT_POLICY_P
   const graph = changeContext?.graph || {};
 
   const rawLinkedPages = Array.isArray(graph.confluencePages) ? graph.confluencePages : [];
-  // Defense-in-depth: never let a generated CLEARANCE Audit Dossier self-validate CTRL-01
-  const linkedPages = rawLinkedPages.filter((p) => !/\[CLEARANCE Audit Dossier\]/i.test(String(p?.title || "")));
+  const rawUnverifiedPages = Array.isArray(graph.unverifiedPages) ? graph.unverifiedPages : [];
+
+  // Defense-in-depth: never let a generated CLEARANCE Audit Dossier self-validate CTRL-01,
+  // and reject any Confluence link whose live API check returned verified === false (404/draft/broken).
+  const nonDossierPages = rawLinkedPages.filter((p) => !/\[CLEARANCE Audit Dossier\]/i.test(String(p?.title || "")));
+  const verifiedPages = nonDossierPages.filter((p) => p?.verified !== false);
+  const brokenPages = [
+    ...nonDossierPages.filter((p) => p?.verified === false),
+    ...rawUnverifiedPages.filter((p) => !/\[CLEARANCE Audit Dossier\]/i.test(String(p?.title || "")))
+  ];
+
   const linkedIssues = Array.isArray(graph.linkedIssues) ? graph.linkedIssues : [];
   const comments = Array.isArray(issue.comments) ? issue.comments : [];
   const labels = Array.isArray(issue.labels) ? issue.labels.map((l) => String(l).toLowerCase()) : [];
 
+  // Evidence corpus combines Jira description + verified Confluence SOP excerpts + non-system comments
+  const nonSystemComments = comments.filter((c) => !flattenText(c.body).includes("[CLEARANCE DRIFT ALERT]"));
   const bodyText = [
     issue.summary || "",
     flattenText(issue.description),
-    ...comments.map((c) => flattenText(c.body)),
-    ...linkedPages.map((p) => `${p.title || ""} ${p.excerpt || ""}`)
+    ...nonSystemComments.map((c) => flattenText(c.body)),
+    ...verifiedPages.map((p) => `${p.title || ""} ${p.excerpt || ""}`)
   ].join("\n");
 
   const authorId = issue.author?.accountId || issue.reporter?.accountId || null;
   const assigneeId = issue.assignee?.accountId || null;
   const implementerIds = new Set([authorId, assigneeId].filter(Boolean));
 
-  // Detect independent human approvers (comments with approval signal or explicit approvers list)
-  const approversMap = new Map();
+  // Track latest stance per reviewer so a subsequent rejection revokes an earlier approval!
+  const reviewerStanceMap = new Map();
+
+  // Structured Jira Approvals field (JSM / native approvers field when populated by Jira)
   for (const explicit of (issue.approvers || [])) {
     const id = explicit?.accountId || explicit?.id;
-    if (id) {
-      approversMap.set(id, {
-        accountId: id,
-        displayName: explicit.displayName || id,
-        source: "jira_approver_field"
-      });
-    }
+    const decision = String(explicit?.decision || "approved").toLowerCase();
+    if (!id) continue;
+    reviewerStanceMap.set(id, {
+      accountId: id,
+      displayName: explicit.displayName || id,
+      stance: decision === "declined" || decision === "rejected" ? "REJECTED" : "APPROVED",
+      source: "jira_approver_field"
+    });
   }
-  for (const c of comments) {
+
+  for (const c of nonSystemComments) {
     const cText = flattenText(c.body);
     const cId = c.author?.accountId || c.authorId;
-    if (cId && APPROVAL_SIGNAL_RE.test(cText)) {
-      approversMap.set(cId, {
+    if (!cId) continue;
+    const stance = classifyReviewComment(cText);
+    if (stance === "APPROVED" || stance === "REJECTED") {
+      reviewerStanceMap.set(cId, {
         accountId: cId,
         displayName: c.author?.displayName || cId,
+        stance,
         source: "approval_comment"
       });
     }
   }
-  for (const page of linkedPages) {
-    for (const reviewer of (page.approvers || [])) {
-      const rId = reviewer?.accountId || reviewer?.id;
-      if (rId) {
-        approversMap.set(rId, {
-          accountId: rId,
-          displayName: reviewer.displayName || rId,
-          source: "confluence_spec_reviewer"
-        });
-      }
-    }
-  }
 
-  const allApprovers = Array.from(approversMap.values());
+  const allReviewers = Array.from(reviewerStanceMap.values());
+  const allApprovers = allReviewers.filter((r) => r.stance === "APPROVED");
   const independentApprovers = allApprovers.filter((a) => !implementerIds.has(a.accountId));
+  const independentRejections = allReviewers.filter((r) => r.stance === "REJECTED" && !implementerIds.has(r.accountId));
   const selfApprovalOnly = allApprovers.length > 0 && independentApprovers.length === 0;
 
   // Open blocking issues
@@ -209,12 +319,19 @@ export function evaluateClearance(changeContext, policyPackId = DEFAULT_POLICY_P
   // Evaluate 6 controls
   const controls = [];
 
-  // CTRL-01: Linked Confluence Spec / SOP / Architecture Page
-  const hasLinkedSpec = linkedPages.length > 0;
-  const specNames = linkedPages
-    .map((p) => String(p?.title || "").trim())
+  // CTRL-01: Verified Linked Confluence Spec / SOP
+  const hasLinkedSpec = verifiedPages.length > 0;
+  const specNames = verifiedPages
+    .map((p) => {
+      const srcTag = p.source === "teamwork_graph_twg" ? "TWG" : "Confluence API";
+      return `${String(p?.title || "").trim()} [${srcTag}]`;
+    })
     .filter(Boolean)
     .slice(0, 3);
+  const brokenSummary = brokenPages.length > 0
+    ? ` Rejected ${brokenPages.length} broken/unverified link(s): ${brokenPages.map((b) => `${b.title || b.url || b.id} (${b.verificationStatus || "UNVERIFIED"})`).slice(0, 2).join(", ")}.`
+    : "";
+
   controls.push({
     id: "CTRL_01_LINKED_SPEC",
     code: "CTRL-01",
@@ -224,13 +341,15 @@ export function evaluateClearance(changeContext, policyPackId = DEFAULT_POLICY_P
     weight: policy.weights.CTRL_01_LINKED_SPEC,
     earned: hasLinkedSpec ? policy.weights.CTRL_01_LINKED_SPEC : 0,
     evidence: hasLinkedSpec
-      ? `${linkedPages.length} Confluence specification(s) verified in Teamwork Graph${specNames.length ? `: ${specNames.join(", ")}` : ""}`
-      : "No linked Confluence specification, SOP, or design review found in Teamwork Graph or remote links.",
-    remediation: hasLinkedSpec ? null : "Link an approved Confluence specification or SOP page to this Jira issue."
+      ? `${verifiedPages.length} active Confluence specification(s) verified: ${specNames.join(", ")}.${brokenSummary}`
+      : brokenPages.length > 0
+        ? `No active Confluence specification verified.${brokenSummary}`
+        : "No linked Confluence specification, SOP, or design review found in Teamwork Graph or verified remote links.",
+    remediation: hasLinkedSpec ? null : "Link an active, published Confluence specification or SOP page (HTTP 200, status=current) to this Jira issue."
   });
 
-  // CTRL-02: Separation of Duties (Approver !== Author/Assignee)
-  const sodPassed = independentApprovers.length > 0;
+  // CTRL-02: Separation of Duties (Independent Approver, zero active independent rejections!)
+  const sodPassed = independentApprovers.length > 0 && independentRejections.length === 0;
   controls.push({
     id: "CTRL_02_SEPARATION_OF_DUTIES",
     code: "CTRL-02",
@@ -241,12 +360,16 @@ export function evaluateClearance(changeContext, policyPackId = DEFAULT_POLICY_P
     earned: sodPassed ? policy.weights.CTRL_02_SEPARATION_OF_DUTIES : 0,
     evidence: sodPassed
       ? `Independent sign-off verified from ${independentApprovers.map((a) => a.displayName).join(", ")} (distinct from author/assignee).`
-      : selfApprovalOnly
-        ? "Separation of Duties violation: only the ticket author or assignee approved this change."
-        : "No independent human approval recorded in Jira comments, approver field, or linked Confluence spec.",
+      : independentRejections.length > 0
+        ? `Explicit independent rejection recorded by ${independentRejections.map((r) => r.displayName).join(", ")}.`
+        : selfApprovalOnly
+          ? "Separation of Duties violation: only the ticket author or assignee approved this change."
+          : "No affirmative independent human approval recorded in Jira comments or approver field.",
     remediation: sodPassed
       ? null
-      : "Obtain an explicit approval comment ('Approved / Sign-off') from an independent reviewer who is neither the author nor assignee."
+      : independentRejections.length > 0
+        ? "Resolve reviewer objections and obtain a fresh affirmative approval comment from an independent reviewer."
+        : "Obtain an explicit affirmative approval comment ('Approved / Sign-off') from an independent reviewer who is neither the author nor assignee."
   });
 
   // CTRL-03: Zero Unresolved Blockers
@@ -265,8 +388,9 @@ export function evaluateClearance(changeContext, policyPackId = DEFAULT_POLICY_P
     remediation: noOpenBlockers ? null : `Resolve blocking issue(s): ${openBlockers.map((b) => b.key).join(", ")}.`
   });
 
-  // CTRL-04: Rollback & Contingency Plan
-  const hasRollback = ROLLBACK_SIGNAL_RE.test(bodyText) || labels.some((l) => l.includes("rollback"));
+  // CTRL-04: Rollback & Contingency Plan (negation-aware)
+  const rollbackEval = evaluateSignalEvidence(bodyText, ROLLBACK_SIGNAL_RE, NEGATED_ROLLBACK_RE, { minUniqueWords: 2 });
+  const hasRollback = rollbackEval.matched || (!rollbackEval.negated && labels.some((l) => l.includes("rollback-ready")));
   controls.push({
     id: "CTRL_04_ROLLBACK_PLAN",
     code: "CTRL-04",
@@ -276,13 +400,16 @@ export function evaluateClearance(changeContext, policyPackId = DEFAULT_POLICY_P
     weight: policy.weights.CTRL_04_ROLLBACK_PLAN,
     earned: hasRollback ? policy.weights.CTRL_04_ROLLBACK_PLAN : 0,
     evidence: hasRollback
-      ? "Rollback / backout contingency plan detected in change description, comments, or linked SOP."
-      : "No rollback or backout procedure documented in ticket or linked Confluence SOP.",
-    remediation: hasRollback ? null : "Document a step-by-step rollback / revert procedure in the issue description or linked Confluence SOP."
+      ? "Affirmative rollback / backout contingency plan verified in change description or linked Confluence SOP."
+      : rollbackEval.negated
+        ? "Rollback plan explicitly negated or marked missing/TBD in ticket text."
+        : "No affirmative rollback or backout procedure documented in ticket or linked Confluence SOP.",
+    remediation: hasRollback ? null : "Document a concrete step-by-step rollback / revert procedure in the issue description or linked Confluence SOP."
   });
 
-  // CTRL-05: Verification & Validation Test Evidence
-  const hasTestEvidence = TEST_SIGNAL_RE.test(bodyText) || labels.some((l) => l.includes("qa-passed") || l.includes("validated"));
+  // CTRL-05: Verification & Validation Test Evidence (negation-aware)
+  const testEval = evaluateSignalEvidence(bodyText, TEST_SIGNAL_RE, NEGATED_TEST_RE, { minUniqueWords: 2 });
+  const hasTestEvidence = testEval.matched || (!testEval.negated && labels.some((l) => l === "qa-passed" || l === "validated"));
   controls.push({
     id: "CTRL_05_TEST_EVIDENCE",
     code: "CTRL-05",
@@ -292,15 +419,17 @@ export function evaluateClearance(changeContext, policyPackId = DEFAULT_POLICY_P
     weight: policy.weights.CTRL_05_TEST_EVIDENCE,
     earned: hasTestEvidence ? policy.weights.CTRL_05_TEST_EVIDENCE : 0,
     evidence: hasTestEvidence
-      ? "Automated CI / QA / UAT / IQ-OQ-PQ validation evidence recorded."
-      : "No test pass, CI green, UAT, or validation protocol evidence detected.",
-    remediation: hasTestEvidence ? null : "Attach QA/UAT sign-off, CI test pass reference, or validation protocol results."
+      ? "Affirmative CI / QA / UAT / IQ-OQ-PQ validation evidence verified."
+      : testEval.negated
+        ? "Test / validation evidence explicitly negated or reported as failing in ticket text."
+        : "No affirmative test pass, CI green, UAT, or validation protocol evidence detected.",
+    remediation: hasTestEvidence ? null : "Attach passing QA/UAT sign-off, CI test pass reference, or validation protocol results."
   });
 
-  // CTRL-06: Risk & Compliance Impact Classification
-  const hasRiskClass =
-    RISK_SIGNAL_RE.test(bodyText) ||
-    Boolean(issue.priority) && labels.some((l) => /^(risk-|pci|soc2|hipaa|fda|iso27001|regulated|tier-[123])/.test(l));
+  // CTRL-06: Risk & Compliance Impact Classification (negation-aware)
+  const riskEval = evaluateSignalEvidence(bodyText, RISK_SIGNAL_RE, NEGATED_RISK_RE, { minUniqueWords: 2 });
+  const hasRiskLabel = Boolean(issue.priority) && labels.some((l) => /^(risk-|pci|soc2|hipaa|fda|iso27001|regulated|tier-[123])/.test(l));
+  const hasRiskClass = riskEval.matched || (!riskEval.negated && hasRiskLabel);
   controls.push({
     id: "CTRL_06_RISK_CLASSIFICATION",
     code: "CTRL-06",
@@ -310,13 +439,14 @@ export function evaluateClearance(changeContext, policyPackId = DEFAULT_POLICY_P
     weight: policy.weights.CTRL_06_RISK_CLASSIFICATION,
     earned: hasRiskClass ? policy.weights.CTRL_06_RISK_CLASSIFICATION : 0,
     evidence: hasRiskClass
-      ? "Regulatory scope / risk impact classification documented."
-      : "Missing explicit risk level or regulatory impact classification (e.g., PCI scope, PHI/HIPAA impact, risk tier).",
+      ? "Regulatory scope / risk impact classification verified."
+      : riskEval.negated
+        ? "Risk / regulatory assessment explicitly marked missing or skipped."
+        : "Missing explicit risk level or regulatory impact classification (e.g., PCI scope, PHI/HIPAA impact, risk tier).",
     remediation: hasRiskClass ? null : "Add risk classification or regulatory scope label (e.g., pci-scope, hipaa, risk-low/med/high)."
   });
 
   const rawScore = Math.round(controls.reduce((sum, c) => sum + c.earned, 0));
-  // Attach exact regulatory clause citation to every control
   for (const c of controls) {
     c.clause = policy.clauses?.[c.id] || policy.id;
   }
@@ -326,7 +456,6 @@ export function evaluateClearance(changeContext, policyPackId = DEFAULT_POLICY_P
   let score = rawScore;
   const cappedByHardGate = failedHardGates.length > 0 && rawScore > 64;
   if (failedHardGates.length > 0) {
-    // Hard gate cap prevents passing via cosmetic soft controls
     score = Math.min(score, 64);
   }
 
@@ -353,16 +482,19 @@ export function evaluateClearance(changeContext, policyPackId = DEFAULT_POLICY_P
     failedHardGates: failedHardGates.map((c) => ({ code: c.code, id: c.id, title: c.title, remediation: c.remediation })),
     controls,
     independentApprovers,
+    independentRejections,
     selfApprovalOnly,
     openBlockers,
     graphSummary: {
-      source: graph.source || "teamwork_graph_fused",
-      twgNodesCount: graph.twgNodesCount ?? (linkedPages.length + linkedIssues.length + allApprovers.length + 1),
-      confluencePagesCount: linkedPages.length,
+      source: graph.source || "jira_confluence_verified",
+      twgQueryStatus: graph.twgQueryStatus || "unknown",
+      twgNodesCount: 1 + verifiedPages.length + linkedIssues.length,
+      confluencePagesCount: verifiedPages.length,
+      unverifiedPagesCount: brokenPages.length,
       linkedIssuesCount: linkedIssues.length,
       distinctParticipantsCount: new Set([
         ...implementerIds,
-        ...allApprovers.map((a) => a.accountId)
+        ...allReviewers.map((r) => r.accountId)
       ]).size
     },
     remediations: failedControls.map((c) => `${c.code} (${c.title}): ${c.remediation}`)

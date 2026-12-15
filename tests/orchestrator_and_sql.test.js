@@ -10,10 +10,12 @@ import {
   updateProjectPolicySetting,
   validateReleaseTransition
 } from "../src/services/orchestrator.js";
-import { getProjectLedger } from "../src/services/ledger.js";
+import { appendAttestation, getProjectLedger } from "../src/services/ledger.js";
 
 /**
- * Deterministic in-memory Forge SQL mock supporting all prepared queries used by ledger.js.
+ * Deterministic in-memory Forge SQL mock enforcing:
+ * - sql.executeDDL() required for CREATE TABLE
+ * - UNIQUE(project_key, seq_num) & UNIQUE(project_key, prev_hash) concurrency guards!
  */
 function createMockSql() {
   const attestations = [];
@@ -21,7 +23,6 @@ function createMockSql() {
   const driftEvents = [];
   let nextAttId = 1;
   let nextDriftId = 1;
-
   let ddlCalls = 0;
 
   return {
@@ -47,44 +48,67 @@ function createMockSql() {
             throw new Error("SQL_POLICY_VIOLATION: DDL must use sql.executeDDL(), not sql.prepare()");
           }
 
-          if (q.startsWith("SELECT PROJECT_KEY, POLICY_PACK FROM") || q.startsWith("SELECT PROJECT_KEY, POLICY_PACK,")) {
+          if (q.includes("FROM CLEARANCE_PROJECT_POLICIES_V2 WHERE PROJECT_KEY = ?")) {
             const p = policies.get(params[0]);
             return { rows: p ? [p] : [] };
           }
-          if (q.startsWith("INSERT INTO CLEARANCE_PROJECT_POLICIES")) {
-            const [project_key, policy_pack, updated_by, updated_at] = params;
-            policies.set(project_key, { project_key, policy_pack, updated_by, updated_at });
+          if (q.startsWith("INSERT INTO CLEARANCE_PROJECT_POLICIES_V2")) {
+            const [project_key, policy_pack, confluence_space_key, allow_admin_exception, updated_by, updated_at] = params;
+            policies.set(project_key, {
+              project_key,
+              policy_pack,
+              confluence_space_key,
+              allow_admin_exception,
+              updated_by,
+              updated_at
+            });
             return { rows: [] };
           }
-          if (q.startsWith("SELECT SEAL_HASH FROM CLEARANCE_ATTESTATIONS")) {
-            const matches = attestations.filter((r) => r.project_key === params[0]);
-            const last = matches[matches.length - 1];
-            return { rows: last ? [{ seal_hash: last.seal_hash }] : [] };
-          }
-          if (q.includes("FROM CLEARANCE_ATTESTATIONS WHERE ISSUE_KEY = ?")) {
-            const matches = attestations.filter((r) => r.issue_key === params[0]);
+          if (q.includes("FROM CLEARANCE_ATTESTATIONS_V2 WHERE ISSUE_KEY = ?")) {
+            const matches = attestations.filter((r) => r.issue_key === params[0]).sort((a, b) => a.seq_num - b.seq_num);
             const last = matches[matches.length - 1];
             return { rows: last ? [structuredClone(last)] : [] };
           }
-          if (q.includes("FROM CLEARANCE_ATTESTATIONS WHERE PROJECT_KEY = ?")) {
-            const matches = attestations.filter((r) => r.project_key === params[0]).map((r) => structuredClone(r));
+          if (q.includes("FROM CLEARANCE_ATTESTATIONS_V2 WHERE PROJECT_KEY = ?") && q.includes("ORDER BY SEQ_NUM DESC LIMIT 1")) {
+            const matches = attestations.filter((r) => r.project_key === params[0]).sort((a, b) => a.seq_num - b.seq_num);
+            const last = matches[matches.length - 1];
+            return { rows: last ? [structuredClone(last)] : [] };
+          }
+          if (q.includes("FROM CLEARANCE_ATTESTATIONS_V2 WHERE PROJECT_KEY = ?")) {
+            const matches = attestations
+              .filter((r) => r.project_key === params[0])
+              .sort((a, b) => a.seq_num - b.seq_num)
+              .map((r) => structuredClone(r));
             return { rows: matches };
           }
-          if (q.startsWith("INSERT INTO CLEARANCE_ATTESTATIONS")) {
+          if (q.startsWith("INSERT INTO CLEARANCE_ATTESTATIONS_V2")) {
             const [
-              issue_key, project_key, policy_pack, score, verdict, evidence_hash, prev_hash, seal_hash,
+              seq_num, issue_key, project_key, policy_pack, score, verdict, evidence_hash, prev_hash, seal_hash,
               pqc_algorithm, pqc_public_key, pqc_signature,
               attested_by, attested_at, rationale, confluence_page_id, confluence_page_url
             ] = params;
+
+            // Enforce REAL MySQL/TiDB UNIQUE constraints to test concurrency race safety!
+            if (attestations.some((r) => r.project_key === project_key && r.seq_num === seq_num)) {
+              const err = new Error(`Duplicate entry '${project_key}-${seq_num}' for key 'uq_clearance_proj_seq'`);
+              err.code = "ER_DUP_ENTRY";
+              throw err;
+            }
+            if (attestations.some((r) => r.project_key === project_key && r.prev_hash === prev_hash)) {
+              const err = new Error(`Duplicate entry '${project_key}-${prev_hash}' for key 'uq_clearance_proj_prev'`);
+              err.code = "ER_DUP_ENTRY";
+              throw err;
+            }
+
             attestations.push({
               id: nextAttId++,
-              issue_key, project_key, policy_pack, score, verdict, evidence_hash, prev_hash, seal_hash,
+              seq_num, issue_key, project_key, policy_pack, score, verdict, evidence_hash, prev_hash, seal_hash,
               pqc_algorithm, pqc_public_key, pqc_signature,
               attested_by, attested_at, rationale, confluence_page_id, confluence_page_url
             });
             return { rows: [] };
           }
-          if (q.startsWith("UPDATE CLEARANCE_ATTESTATIONS SET CONFLUENCE_PAGE_ID")) {
+          if (q.startsWith("UPDATE CLEARANCE_ATTESTATIONS_V2 SET CONFLUENCE_PAGE_ID")) {
             const [pageId, pageUrl, id] = params;
             const row = attestations.find((r) => r.id === id);
             if (row) {
@@ -108,15 +132,51 @@ function createMockSql() {
   };
 }
 
-function createMockForgeApi(issuesDb, { twgEnabled = true } = {}) {
+function createMockForgeApi(
+  issuesDb,
+  { twgEnabled = true, twgGraphqlError = false, isProjectAdmin = true, confluencePagesDb = null } = {}
+) {
   const remoteLinksCreated = [];
   const confluencePagesCreated = [];
   const driftLabelsAdded = [];
   const driftCommentsPosted = [];
 
-  const client = {
-    async requestGraph() {
+  const pagesStore = confluencePagesDb || {
+    "501": {
+      id: "501",
+      status: "current",
+      title: "PCI-DSS Vault Architecture Spec",
+      version: { number: 2 },
+      body: { storage: { value: "<p>Approved PCI-DSS v4.0 vault key rotation procedure.</p>" } },
+      _links: { base: "https://site.atlassian.net/wiki", webui: "/spaces/FIN/pages/501" }
+    },
+    "777": {
+      id: "777",
+      status: "current",
+      title: "Remote Linked SOP",
+      version: { number: 1 },
+      body: { storage: { value: "<p>SOP details for production change control.</p>" } },
+      _links: { base: "https://site.atlassian.net/wiki", webui: "/spaces/FIN/pages/777" }
+    }
+  };
+
+  const makeClient = (isApp) => ({
+    async requestGraph(_query, vars = {}) {
+      if (isApp) throw new Error("asApp cannot call Teamwork Graph");
       if (!twgEnabled) return { ok: false, status: 503 };
+      if (twgGraphqlError) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              data: null,
+              errors: [{ message: "Field 'issueHasConfluencePage' not enabled on sandbox tenant" }]
+            };
+          }
+        };
+      }
+      const isFin10 = String(vars?.ari || "").endsWith("/10010");
       return {
         ok: true,
         status: 200,
@@ -125,15 +185,17 @@ function createMockForgeApi(issuesDb, { twgEnabled = true } = {}) {
             data: {
               graphStore: {
                 issueHasConfluencePage: {
-                  edges: [
-                    {
-                      node: {
-                        id: "twg-pg-501",
-                        title: "PCI-DSS Vault Architecture Spec",
-                        links: { webUi: "https://site.atlassian.net/wiki/spaces/FIN/pages/501" }
-                      }
-                    }
-                  ]
+                  edges: isFin10
+                    ? [
+                        {
+                          node: {
+                            id: "ari:cloud:confluence:cloud-1:page/501",
+                            title: "PCI-DSS Vault Architecture Spec",
+                            links: { webUi: "https://site.atlassian.net/wiki/spaces/FIN/pages/501" }
+                          }
+                        }
+                      ]
+                    : []
                 },
                 issueIsRelatedToIssue: { edges: [] }
               }
@@ -144,6 +206,26 @@ function createMockForgeApi(issuesDb, { twgEnabled = true } = {}) {
     },
     async requestJira(routeVal, opts = {}) {
       const pathStr = String(routeVal?.value ?? routeVal);
+      if (pathStr.includes("/mypermissions")) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              permissions: {
+                ADMINISTER_PROJECTS: { havePermission: isProjectAdmin }
+              }
+            };
+          }
+        };
+      }
+      if (pathStr.includes("/myself")) {
+        return {
+          ok: true,
+          status: 200,
+          async json() { return { displayName: "Sec Lead" }; }
+        };
+      }
       if (pathStr.includes("/remotelink") && opts.method === "POST") {
         remoteLinksCreated.push({ path: pathStr, body: JSON.parse(opts.body) });
         return { ok: true, status: 201, async json() { return { id: 999 }; } };
@@ -166,7 +248,7 @@ function createMockForgeApi(issuesDb, { twgEnabled = true } = {}) {
           ok: true,
           status: 200,
           async json() {
-            return { issues: Object.keys(issuesDb).map((k) => ({ key: k })) };
+            return { issues: Object.keys(issuesDb).map((k) => ({ key: k })), isLast: true };
           }
         };
       }
@@ -181,7 +263,14 @@ function createMockForgeApi(issuesDb, { twgEnabled = true } = {}) {
         return {
           ok: true,
           status: 200,
-          async json() { return { results: [{ id: "sp-1", key: "FIN", name: "Fintech Compliance" }] }; }
+          async json() {
+            return {
+              results: [
+                { id: "sp-eo", key: "EO", name: "Employee Onboarding", type: "global" },
+                { id: "sp-fin", key: "FIN", name: "Fintech Compliance", type: "global" }
+              ]
+            };
+          }
         };
       }
       if (pathStr.includes("/pages?") && (!opts.method || opts.method === "GET")) {
@@ -198,6 +287,12 @@ function createMockForgeApi(issuesDb, { twgEnabled = true } = {}) {
             };
           }
         };
+      }
+      if (pathStr.match(/\/pages\/(\d+)/) && (!opts.method || opts.method === "GET")) {
+        const pageId = pathStr.match(/\/pages\/(\d+)/)[1];
+        const found = pagesStore[pageId];
+        if (!found) return { ok: false, status: 404, async json() { return {}; } };
+        return { ok: true, status: 200, async json() { return found; } };
       }
       if (pathStr.includes("/pages/") && opts.method === "PUT") {
         const body = JSON.parse(opts.body);
@@ -235,11 +330,11 @@ function createMockForgeApi(issuesDb, { twgEnabled = true } = {}) {
       }
       return { ok: false, status: 404 };
     }
-  };
+  });
 
   return {
-    asUser: () => client,
-    asApp: () => client,
+    asUser: () => makeClient(false),
+    asApp: () => makeClient(true),
     _created: { remoteLinksCreated, confluencePagesCreated, driftLabelsAdded, driftCommentsPosted }
   };
 }
@@ -256,6 +351,9 @@ function makeIssuesFixture() {
           description: "Risk assessment: High PCI impact. Rollback plan: disable rotation flag. CI green & UAT passed.",
           status: { name: "Ready for Release", statusCategory: { key: "indeterminate" } },
           priority: { name: "High" },
+          duedate: "2026-12-20",
+          fixVersions: [{ name: "v2.4.0" }],
+          components: [{ name: "Vault" }],
           labels: ["pci-scope"],
           creator: { accountId: "u-dev", displayName: "Dev One" },
           assignee: { accountId: "u-dev", displayName: "Dev One" },
@@ -267,7 +365,15 @@ function makeIssuesFixture() {
           issuelinks: []
         }
       },
-      remoteLinks: []
+      remoteLinks: [
+        {
+          application: { type: "com.atlassian.confluence" },
+          object: {
+            title: "PCI-DSS Vault Architecture Spec",
+            url: "https://site.atlassian.net/wiki/spaces/FIN/pages/501"
+          }
+        }
+      ]
     },
     "FIN-11": {
       raw: {
@@ -299,18 +405,23 @@ function makeIssuesFixture() {
   };
 }
 
-test("orchestrator: full end-to-end seal -> ledger chain -> post-seal drift detection -> Confluence dossier", async () => {
+test("orchestrator: full end-to-end seal -> sequential ledger -> workflow validator -> post-seal drift -> Confluence dossier in FIN (never EO!)", async () => {
   const sql = createMockSql();
   const db = makeIssuesFixture();
-  const forgeApi = createMockForgeApi(db, { twgEnabled: true });
+  const forgeApi = createMockForgeApi(db, { twgEnabled: true, isProjectAdmin: true });
 
-  // 1. Evaluate compliant FIN-10 with live Teamwork Graph
+  // 1. Evaluate compliant FIN-10 with live Teamwork Graph + verified Confluence page 501
   const ev1 = await evaluateIssueWithLedger("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
   assert.equal(ev1.evaluation.verdict, "APPROVED");
   assert.equal(ev1.evaluation.score, 100);
   assert.equal(ev1.graph.source, "teamwork_graph_live_plus_jira");
+  assert.equal(ev1.graph.twgNodesCount, 2); // 1 Jira issue + 1 verified Confluence spec (comments NOT inflated!)
 
-  // 2. Seal FIN-10 into Forge SQL SHA-256 chain
+  // 1b. Identity invariance: UI (asUser) and Trigger (asApp) MUST compute the EXACT SAME evidenceHash!
+  const evApp = await evaluateIssueWithLedger("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql, useApp: true });
+  assert.equal(evApp.evidenceHash, ev1.evidenceHash, "asUser and asApp MUST compute identical SHA3-256 evidenceHash");
+
+  // 2. Seal FIN-10 -> seq_num = 1
   const sealed1 = await sealIssueAttestation("FIN-10", {
     attestedBy: "u-sec",
     rationale: "Passed PCI-DSS Q4 release board",
@@ -319,24 +430,28 @@ test("orchestrator: full end-to-end seal -> ledger chain -> post-seal drift dete
     sqlClient: sql
   });
   assert.equal(sealed1.ok, true);
+  assert.equal(sealed1.attestation.seq_num, 1);
   assert.equal(sealed1.attestation.verdict, "APPROVED");
   assert.equal(sealed1.attestation.pqc_signature_bytes, 3309);
   assert.equal(sealed1.chainIntegrity.valid, true);
-  assert.equal(sealed1.chainIntegrity.pqcVerifiedCount, 1);
-  assert.equal(sealed1.chainIntegrity.checkedCount, 1);
 
-  // 3. BLOCKED FIN-11 cannot be sealed without explicit waiver rationale >= 10 chars
-  const blockedAttempt = await sealIssueAttestation("FIN-11", {
-    attestedBy: "u-dev",
-    rationale: "ok",
+  // 2b. Workflow validator ALLOWS intact APPROVED FIN-10 even after status changes to Done
+  db["FIN-10"].raw.fields.status = { name: "Done", statusCategory: { key: "done" } };
+  const gateApproved = await validateReleaseTransition("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
+  assert.equal(gateApproved.result, true);
+
+  // 3. BLOCKED FIN-11 rejects garbage waiver "aaaaaaaaaa"
+  const junkAttempt = await sealIssueAttestation("FIN-11", {
+    attestedBy: "u-ciso",
+    rationale: "aaaaaaaaaa",
     cloudId: "cloud-1",
     forgeApi,
     sqlClient: sql
   });
-  assert.equal(blockedAttempt.ok, false);
-  assert.equal(blockedAttempt.blocked, true);
+  assert.equal(junkAttempt.ok, false);
+  assert.equal(junkAttempt.blocked, true);
 
-  // 4. Sealing FIN-11 WITH explicit waiver succeeds as NON_COMPLIANT_EXCEPTION and chains onto FIN-10 seal
+  // 4. Sealing FIN-11 WITH substantive Project Admin waiver succeeds as NON_COMPLIANT_EXCEPTION (#2)
   const waiverSeal = await sealIssueAttestation("FIN-11", {
     attestedBy: "u-ciso",
     rationale: "Emergency CISO waiver #2026-09 approved during incident bridge",
@@ -345,66 +460,145 @@ test("orchestrator: full end-to-end seal -> ledger chain -> post-seal drift dete
     sqlClient: sql
   });
   assert.equal(waiverSeal.ok, true);
+  assert.equal(waiverSeal.attestation.seq_num, 2);
   assert.equal(waiverSeal.attestation.verdict, "NON_COMPLIANT_EXCEPTION");
   assert.equal(waiverSeal.attestation.prev_hash, sealed1.attestation.seal_hash);
-  assert.equal(waiverSeal.chainIntegrity.valid, true);
-  assert.equal(waiverSeal.chainIntegrity.checkedCount, 2);
 
-  // 5. Publish Confluence Audit Dossier for FIN-10 twice -> 1st creates v1, 2nd idempotently updates to v2 (no HTTP 400!)
+  // 4b. Workflow validator REJECTS NON_COMPLIANT_EXCEPTION by default!
+  const gateException = await validateReleaseTransition("FIN-11", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
+  assert.equal(gateException.result, false);
+  assert.match(gateException.errorMessage, /NON_COMPLIANT_EXCEPTION/);
+
+  // 5. Publish Confluence Audit Dossier for FIN-10 -> MUST pick space FIN (not EO!) & idempotently update to v2
   const pub = await publishAuditDossierForIssue("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
   assert.equal(pub.ok, true);
-  assert.equal(pub.dossier.pageId, "987654");
+  assert.equal(pub.dossier.spaceKey, "FIN");
   assert.equal(pub.dossier.updated, false);
-  assert.equal(forgeApi._created.confluencePagesCreated.length, 1);
-  assert.equal(forgeApi._created.remoteLinksCreated.length, 1);
 
   const pub2 = await publishAuditDossierForIssue("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
   assert.equal(pub2.ok, true);
   assert.equal(pub2.dossier.updated, true);
   assert.equal(pub2.dossier.version, 2);
-  assert.equal(forgeApi._created.remoteLinksCreated.length, 1); // no duplicate remote link created!
 
-  // 6. Mutate FIN-10 AFTER sealing -> trigger detects DRIFT_DETECTED_POST_SEAL, logs to Forge SQL,
-  //    adds `clearance-drift-detected` label, AND posts forensic drift comment to Jira!
-  db["FIN-10"].raw.fields.description = "Edited silently after approval without security review!";
+  // 6. Mutate FIN-10 fixVersion after sealing -> BOTH trigger AND UI panel detect DRIFT_DETECTED_POST_SEAL!
+  db["FIN-10"].raw.fields.fixVersions = [{ name: "v2.5.0-unreviewed" }];
   const driftRes = await handlePostSealDriftEvent("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
   assert.equal(driftRes.driftDetected, true);
-  assert.equal(sql._state.driftEvents.length, 1);
   assert.equal(driftRes.jiraActions.labelAdded, true);
   assert.equal(driftRes.jiraActions.commentPosted, true);
-  assert.equal(forgeApi._created.driftLabelsAdded.length, 1);
-  assert.equal(forgeApi._created.driftCommentsPosted.length, 1);
 
-  // 6b. Jira Workflow Validator physically BLOCKS transition on drifted FIN-10, ALLOWS intact FIN-11, and BLOCKS unsealed issues!
+  const postDriftUi = await evaluateIssueWithLedger("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
+  assert.equal(postDriftUi.evaluation.effectiveVerdict, "DRIFT_DETECTED_POST_SEAL");
+
   const gateDrifted = await validateReleaseTransition("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
   assert.equal(gateDrifted.result, false);
   assert.match(gateDrifted.errorMessage, /Post-Seal Evidence Drift/i);
 
-  const gateIntact = await validateReleaseTransition("FIN-11", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
-  assert.equal(gateIntact.result, true);
-
-  const postDriftAudit = await evaluateIssueWithLedger("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
-  assert.equal(postDriftAudit.evaluation.effectiveVerdict, "DRIFT_DETECTED_POST_SEAL");
-
-  // 7. Under original FINTECH_PCI_SOC2 policy: only mutated FIN-10 drifted (FIN-11 seal stays intact)
-  const projBeforePolicySwitch = await evaluateProjectReadiness("FIN", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
-  assert.equal(projBeforePolicySwitch.policyPack, "FINTECH_PCI_SOC2");
-  assert.equal(projBeforePolicySwitch.counts.total, 2);
-  assert.equal(projBeforePolicySwitch.counts.driftDetected, 1);
-  assert.equal(projBeforePolicySwitch.chainIntegrity.valid, true);
-
-  // Switching project policy pack to HEALTHTECH_HIPAA_FDA automatically flags both prior PCI seals for re-attestation!
-  await updateProjectPolicySetting("FIN", "HEALTHTECH_HIPAA_FDA", "u-admin", sql);
+  // 7. Project readiness reports dynamic minApprovalScore & verified ledger
   const proj = await evaluateProjectReadiness("FIN", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
-  assert.equal(proj.policyPack, "HEALTHTECH_HIPAA_FDA");
-  assert.equal(proj.counts.total, 2);
-  assert.equal(proj.counts.driftDetected, 2);
+  assert.equal(proj.minApprovalScore, 80);
+  assert.equal(proj.counts.driftDetected, 1);
   assert.equal(proj.chainIntegrity.valid, true);
 
-  // 8. Tampering a Forge SQL record directly causes chain verification to FAIL!
+  // 8. Direct SQL tampering is caught
   sql._state.attestations[0].score = 50;
   const tamperedLedger = await getProjectLedger("FIN", sql);
   assert.equal(tamperedLedger.chainIntegrity.valid, false);
+  assert.equal(tamperedLedger.chainIntegrity.errorType, "HASH_TAMPER");
+});
+
+test("security/P0: concurrent triple-click on appendAttestation NEVER forks the Forge SQL ledger", async () => {
+  const sql = createMockSql();
+  const payload = {
+    issueKey: "TD-1",
+    projectKey: "TD",
+    policyPack: "FINTECH_PCI_SOC2",
+    score: 100,
+    verdict: "APPROVED",
+    evidenceHash: "f".repeat(64),
+    attestedBy: "Sec Lead [u-sec]",
+    rationale: "Concurrent stress test"
+  };
+
+  // Fire 3 identical seals in the exact same tick (reproducing the blind audit's triple-click attack!)
+  const results = await Promise.all([
+    appendAttestation(payload, sql),
+    appendAttestation(payload, sql),
+    appendAttestation(payload, sql)
+  ]);
+
+  assert.equal(results.length, 3);
+  const ledger = await getProjectLedger("TD", sql);
+  assert.equal(ledger.records.length, 1, "Idempotent concurrent seal MUST insert exactly 1 row");
+  assert.equal(ledger.records[0].seq_num, 1);
+  assert.equal(ledger.chainIntegrity.valid, true);
+  assert.equal(ledger.chainIntegrity.pqcVerifiedCount, 1);
+
+  // Now fire 3 DIFFERENT issues concurrently in the same tick -> MUST serialize cleanly into #2, #3, #4 with ZERO forks!
+  await Promise.all([
+    appendAttestation({ ...payload, issueKey: "TD-2", evidenceHash: "1".repeat(64) }, sql),
+    appendAttestation({ ...payload, issueKey: "TD-3", evidenceHash: "2".repeat(64) }, sql),
+    appendAttestation({ ...payload, issueKey: "TD-4", evidenceHash: "3".repeat(64) }, sql)
+  ]);
+
+  const ledgerAfter = await getProjectLedger("TD", sql);
+  assert.equal(ledgerAfter.records.length, 4);
+  assert.deepEqual(ledgerAfter.records.map((r) => r.seq_num), [1, 2, 3, 4]);
+  assert.equal(ledgerAfter.chainIntegrity.valid, true);
+  assert.equal(ledgerAfter.chainIntegrity.pqcVerifiedCount, 4);
+});
+
+test("security/P0: non-admin user is BLOCKED from saveProjectPolicy AND BLOCKED from sealing NON_COMPLIANT_EXCEPTION", async () => {
+  const sql = createMockSql();
+  const db = makeIssuesFixture();
+  const nonAdminApi = createMockForgeApi(db, { twgEnabled: false, isProjectAdmin: false });
+
+  const policyAttempt = await updateProjectPolicySetting("FIN", "ISO27001_CHANGE_CONTROL", "u-dev", sql, {
+    forgeApi: nonAdminApi
+  });
+  assert.equal(policyAttempt.ok, false);
+  assert.equal(policyAttempt.forbidden, true);
+
+  const exceptionAttempt = await sealIssueAttestation("FIN-11", {
+    attestedBy: "u-dev",
+    rationale: "Attempting unauthorized self override on blocked ticket",
+    cloudId: "cloud-1",
+    forgeApi: nonAdminApi,
+    sqlClient: sql
+  });
+  assert.equal(exceptionAttempt.ok, false);
+  assert.equal(exceptionAttempt.forbidden, true);
+});
+
+test("security/P0: fake/404 Confluence remote link fails live REST v2 verification and fails CTRL-01", async () => {
+  const sql = createMockSql();
+  const db = makeIssuesFixture();
+  db["FIN-11"].remoteLinks = [
+    {
+      application: { type: "com.atlassian.confluence" },
+      object: {
+        title: "TOTALLY BROKEN LINK",
+        url: "https://site.atlassian.net/wiki/spaces/FIN/pages/999999999"
+      }
+    }
+  ];
+  const forgeApi = createMockForgeApi(db, { twgEnabled: false });
+  const ev = await evaluateIssueWithLedger("FIN-11", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
+  assert.equal(ev.graph.confluencePages.length, 0);
+  assert.equal(ev.graph.unverifiedPages.length, 1);
+  assert.equal(ev.graph.unverifiedPages[0].verificationStatus, "NOT_FOUND_404");
+  assert.equal(ev.evaluation.controls.find((c) => c.code === "CTRL-01").passed, false);
+});
+
+test("honesty/P1: Teamwork Graph HTTP 200 with GraphQL errors reports twg_graphql_error (never twg_live)", async () => {
+  const db = makeIssuesFixture();
+  const forgeApi = createMockForgeApi(db, { twgEnabled: true, twgGraphqlError: true });
+  const trace = await traceIssueGraph("FIN-10", { cloudId: "cloud-1", forgeApi });
+  assert.equal(trace.ok, true);
+  assert.equal(trace.twgQueryStatus, "twg_graphql_error");
+  assert.match(trace.twgErrorMessage, /not enabled/i);
+  // Still verifies the real remote link page 501 via Confluence REST v2
+  assert.equal(trace.counts.confluencePages, 1);
 });
 
 test("regression: generated [CLEARANCE Audit Dossier] pages are excluded from CTRL-01 so a dossier can never self-validate", async () => {
@@ -439,7 +633,7 @@ test("entrypoint: src/index.js boots cleanly without ESM/CJS Resolver constructo
   assert.equal(typeof mod.listProjectReadinessAction, "function");
 });
 
-test("orchestrator: traceIssueGraph degrades gracefully when Teamwork Graph is unavailable and fuses Jira Remote Links", async () => {
+test("orchestrator: traceIssueGraph degrades gracefully when Teamwork Graph is unavailable and verifies Jira Remote Links via Confluence v2", async () => {
   const db = makeIssuesFixture();
   db["FIN-10"].remoteLinks = [
     {

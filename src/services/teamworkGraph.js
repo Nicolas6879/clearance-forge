@@ -25,6 +25,7 @@ async function resolveClientAndRoute(forgeApiOverride, { useApp = false } = {}) 
 }
 
 const CONFLUENCE_URL_RE = /\/wiki\/(?:spaces\/[^/]+\/pages\/(\d+)|pages\/viewpage\.action\?pageId=(\d+))/i;
+const CONFLUENCE_ARI_RE = /\/(?:page|content)\/(\d+)$/i;
 const AUDIT_DOSSIER_TITLE_RE = /\[CLEARANCE Audit Dossier\]/i;
 
 export function isGeneratedAuditDossier(title = "") {
@@ -32,21 +33,42 @@ export function isGeneratedAuditDossier(title = "") {
 }
 
 /**
- * Extracts Confluence page ID from a Jira Remote Link URL if present.
+ * Extracts numeric Confluence page ID from a URL, ARI, or numeric ID string.
  */
-export function extractConfluencePageId(url = "") {
-  const m = String(url || "").match(CONFLUENCE_URL_RE);
-  return m ? (m[1] || m[2] || null) : null;
+export function extractConfluencePageId(urlOrId = "") {
+  const s = String(urlOrId || "").trim();
+  if (/^\d+$/.test(s)) return s;
+  const urlMatch = s.match(CONFLUENCE_URL_RE);
+  if (urlMatch) return urlMatch[1] || urlMatch[2] || null;
+  const ariMatch = s.match(CONFLUENCE_ARI_RE);
+  if (ariMatch) return ariMatch[1] || null;
+  return null;
+}
+
+function stripHtmlToPlainText(html = "") {
+  return String(html || "")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 /**
- * Queries Atlassian Teamwork Graph (/gateway/api/graphql/twg) via Forge's asUser() gateway
- * to traverse Jira Issue -> Linked Confluence Pages & Related Objects.
- * Gracefully degrades to Jira/Confluence REST fusion if TWG indexing is still warming up on a fresh site.
+ * Queries Atlassian Teamwork Graph (/gateway/api/graphql/twg) via Forge's asUser() gateway.
+ * Strictly inspects GraphQL `errors` (never claims `twg_live` on an HTTP 200 GraphQL error!)
+ * and skips cleanly when running inside background app triggers (`useApp: true`).
  */
-export async function queryTeamworkGraphForIssue(issueAri, forgeApi = null) {
+export async function queryTeamworkGraphForIssue(issueAri, forgeApi = null, { useApp = false } = {}) {
+  if (useApp) {
+    return { status: "skipped_app_trigger", confluencePages: [], relatedIssues: [], rawNodesCount: 0, errorMessage: null };
+  }
   if (!issueAri) {
-    return { status: "skipped_no_ari", confluencePages: [], relatedIssues: [], rawNodesCount: 0 };
+    return { status: "skipped_no_ari", confluencePages: [], relatedIssues: [], rawNodesCount: 0, errorMessage: null };
   }
 
   const cypherQuery = `
@@ -81,7 +103,7 @@ export async function queryTeamworkGraphForIssue(issueAri, forgeApi = null) {
   `;
 
   try {
-    const { client, route } = await resolveClientAndRoute(forgeApi);
+    const { client, route } = await resolveClientAndRoute(forgeApi, { useApp: false });
     let res;
     if (typeof client.requestGraph === "function") {
       res = await client.requestGraph(cypherQuery, { ari: issueAri });
@@ -92,26 +114,37 @@ export async function queryTeamworkGraphForIssue(issueAri, forgeApi = null) {
         body: JSON.stringify({ query: cypherQuery, variables: { ari: issueAri } })
       });
     } else {
-      return { status: "unavailable", confluencePages: [], relatedIssues: [], rawNodesCount: 0 };
+      return { status: "unavailable", confluencePages: [], relatedIssues: [], rawNodesCount: 0, errorMessage: null };
     }
 
     if (!res || !res.ok) {
-      return { status: `twg_http_${res?.status || "err"}`, confluencePages: [], relatedIssues: [], rawNodesCount: 0 };
+      return {
+        status: `twg_http_${res?.status || "err"}`,
+        confluencePages: [],
+        relatedIssues: [],
+        rawNodesCount: 0,
+        errorMessage: `HTTP ${res?.status || "error"}`
+      };
     }
 
     const body = await res.json();
+    const gqlErrors = Array.isArray(body?.errors) ? body.errors : [];
     const pageEdges = body?.data?.graphStore?.issueHasConfluencePage?.edges || [];
     const issueEdges = body?.data?.graphStore?.issueIsRelatedToIssue?.edges || [];
 
     const confluencePages = pageEdges
       .map((e) => e?.node)
       .filter((n) => n && n.title)
-      .map((n) => ({
-        id: String(n.id || ""),
-        title: n.title,
-        url: n.links?.webUi || "",
-        source: "teamwork_graph_twg"
-      }));
+      .map((n) => {
+        const numericId = extractConfluencePageId(n.links?.webUi || "") || extractConfluencePageId(n.id || "");
+        return {
+          id: numericId || String(n.id || ""),
+          pageId: numericId,
+          title: n.title,
+          url: n.links?.webUi || "",
+          source: "teamwork_graph_twg"
+        };
+      });
 
     const relatedIssues = issueEdges
       .map((e) => e?.node)
@@ -124,22 +157,148 @@ export async function queryTeamworkGraphForIssue(issueAri, forgeApi = null) {
         source: "teamwork_graph_twg"
       }));
 
+    if (gqlErrors.length > 0) {
+      const firstMsg = String(gqlErrors[0]?.message || "GraphQL error").slice(0, 140);
+      return {
+        status: confluencePages.length > 0 || relatedIssues.length > 0 ? "twg_partial_error" : "twg_graphql_error",
+        confluencePages,
+        relatedIssues,
+        rawNodesCount: confluencePages.length + relatedIssues.length,
+        errorMessage: firstMsg
+      };
+    }
+
     return {
       status: "twg_live",
       confluencePages,
       relatedIssues,
-      rawNodesCount: confluencePages.length + relatedIssues.length
+      rawNodesCount: confluencePages.length + relatedIssues.length,
+      errorMessage: null
     };
-  } catch {
-    return { status: "twg_fallback", confluencePages: [], relatedIssues: [], rawNodesCount: 0 };
+  } catch (err) {
+    return {
+      status: "twg_fallback",
+      confluencePages: [],
+      relatedIssues: [],
+      rawNodesCount: 0,
+      errorMessage: String(err?.message || "").slice(0, 120)
+    };
   }
 }
 
 /**
- * Builds a complete, fused ChangeContext for any Jira issue by combining:
- * 1. Jira REST API v3 (issue fields, description, comments, issuelinks, author/assignee)
+ * Verifies a candidate Confluence specification page via Confluence REST API v2.
+ * Rejects 404/broken links, trashed/draft pages, and spoofed titles (reading real title + body excerpt).
+ */
+export async function verifyConfluenceSpecPage(candidate, client, route) {
+  const pageId = candidate.pageId || extractConfluencePageId(candidate.url || "") || extractConfluencePageId(candidate.id || "");
+  if (!pageId) {
+    return {
+      ...candidate,
+      verified: false,
+      verificationStatus: "UNVERIFIABLE_URL"
+    };
+  }
+
+  if (typeof client.requestConfluence !== "function") {
+    return {
+      ...candidate,
+      id: pageId,
+      pageId,
+      verified: false,
+      verificationStatus: "CONFLUENCE_CLIENT_UNAVAILABLE"
+    };
+  }
+
+  try {
+    const res = await client.requestConfluence(
+      route`/wiki/api/v2/pages/${pageId}?body-format=storage`,
+      { headers: { Accept: "application/json" } }
+    );
+    if (!res || !res.ok) {
+      return {
+        ...candidate,
+        id: pageId,
+        pageId,
+        verified: false,
+        verificationStatus: res?.status === 404 ? "NOT_FOUND_404" : `CONFLUENCE_HTTP_${res?.status || "ERR"}`
+      };
+    }
+    const pageData = await res.json();
+    const status = String(pageData?.status || "").toLowerCase();
+    const realTitle = String(pageData?.title || candidate.title || `Confluence Page ${pageId}`).trim();
+    const baseUrl = pageData?._links?.base || "";
+    const webUi = pageData?._links?.webui || "";
+    const canonicalUrl = baseUrl && webUi ? `${baseUrl}${webUi}` : (candidate.url || webUi);
+
+    if (status && status !== "current") {
+      return {
+        ...candidate,
+        id: pageId,
+        pageId,
+        title: realTitle,
+        url: canonicalUrl,
+        verified: false,
+        verificationStatus: `STATUS_${status.toUpperCase()}`
+      };
+    }
+
+    const excerpt = stripHtmlToPlainText(pageData?.body?.storage?.value || "").slice(0, 2000);
+    return {
+      id: pageId,
+      pageId,
+      title: realTitle,
+      url: canonicalUrl,
+      source: candidate.source,
+      verified: true,
+      verificationStatus: "VERIFIED_CURRENT",
+      confluenceVersion: Number(pageData?.version?.number || 1),
+      excerpt
+    };
+  } catch {
+    return {
+      ...candidate,
+      id: pageId,
+      pageId,
+      verified: false,
+      verificationStatus: "CONFLUENCE_FETCH_ERROR"
+    };
+  }
+}
+
+/**
+ * Checks whether the current Jira user holds ADMINISTER_PROJECTS permission on the target project.
+ */
+export async function checkProjectAdminPermission(projectKey, forgeApi = null) {
+  const cleanProj = String(projectKey || "").trim().toUpperCase();
+  if (!cleanProj) return { isAdmin: false, checked: false, reason: "MISSING_PROJECT_KEY" };
+  try {
+    const { client, route } = await resolveClientAndRoute(forgeApi, { useApp: false });
+    const res = await client.requestJira(
+      route`/rest/api/3/mypermissions?projectKey=${cleanProj}&permissions=ADMINISTER_PROJECTS`,
+      { headers: { Accept: "application/json" } }
+    );
+    if (!res?.ok) {
+      return { isAdmin: false, checked: false, reason: `HTTP_${res?.status || "ERR"}` };
+    }
+    const data = await res.json();
+    const perm = data?.permissions?.ADMINISTER_PROJECTS;
+    return {
+      isAdmin: Boolean(perm?.havePermission),
+      checked: true,
+      reason: perm?.havePermission ? "ADMINISTER_PROJECTS_GRANTED" : "ADMINISTER_PROJECTS_DENIED"
+    };
+  } catch (err) {
+    return { isAdmin: false, checked: false, reason: String(err?.message || "PERMISSION_CHECK_ERROR") };
+  }
+}
+
+/**
+ * Builds a complete, identity-consistent ChangeContext for any Jira issue by combining:
+ * 1. Jira REST API v3 (issue fields including duedate, fixVersions, components, description, comments, issuelinks)
  * 2. Jira Remote Links (Confluence pages linked via web/app links)
- * 3. Atlassian Teamwork Graph (/gateway/api/graphql/twg)
+ * 3. Atlassian Teamwork Graph (/gateway/api/graphql/twg) — verified honestly against GraphQL `errors`
+ * 4. Live Confluence REST API v2 verification (`GET /wiki/api/v2/pages/{pageId}`) so 404/broken/draft links NEVER pass CTRL-01!
  */
 export async function fetchChangeContext(issueKey, cloudId = null, forgeApi = null, { useApp = false } = {}) {
   const cleanKey = String(issueKey || "").trim().toUpperCase();
@@ -150,7 +309,7 @@ export async function fetchChangeContext(issueKey, cloudId = null, forgeApi = nu
   const { client, route } = await resolveClientAndRoute(forgeApi, { useApp });
   const [issueRes, remoteLinksRes] = await Promise.all([
     client.requestJira(
-      route`/rest/api/3/issue/${cleanKey}?fields=summary,description,status,priority,labels,reporter,assignee,creator,comment,issuelinks,project,updated`,
+      route`/rest/api/3/issue/${cleanKey}?fields=summary,description,status,priority,duedate,fixVersions,components,labels,reporter,assignee,creator,comment,issuelinks,project,updated`,
       { headers: { Accept: "application/json" } }
     ),
     client
@@ -170,27 +329,26 @@ export async function fetchChangeContext(issueKey, cloudId = null, forgeApi = nu
     ? `ari:cloud:jira:${cloudId}:issue/${rawIssue.id}`
     : null;
 
-  const twg = await queryTeamworkGraphForIssue(issueAri, forgeApi);
+  const twg = await queryTeamworkGraphForIssue(issueAri, forgeApi, { useApp });
 
-  // Fuse Confluence specs from Teamwork Graph + Jira Remote Links.
-  // Strictly separate generated [CLEARANCE Audit Dossier] pages so a dossier can NEVER self-validate CTRL-01!
-  const pagesMap = new Map();
+  // Deduplicate candidate Confluence links by canonical numeric pageId
+  const candidatesMap = new Map();
   const auditDossiers = [];
-  const ingestPage = (pageObj, fallbackKey) => {
-    if (isGeneratedAuditDossier(pageObj.title)) {
-      if (!auditDossiers.some((d) => d.url === pageObj.url || (pageObj.id && d.id === pageObj.id))) {
-        auditDossiers.push(pageObj);
+  const registerCandidate = (cand) => {
+    if (isGeneratedAuditDossier(cand.title)) {
+      if (!auditDossiers.some((d) => (cand.pageId && d.pageId === cand.pageId) || d.url === cand.url)) {
+        auditDossiers.push(cand);
       }
       return;
     }
-    const k = pageObj.id || fallbackKey || pageObj.title;
-    if (!pagesMap.has(k)) {
-      pagesMap.set(k, pageObj);
+    const dedupeKey = cand.pageId || cand.url || cand.id || cand.title;
+    if (!candidatesMap.has(dedupeKey)) {
+      candidatesMap.set(dedupeKey, cand);
     }
   };
 
   for (const p of twg.confluencePages) {
-    ingestPage(p, p.id || p.title);
+    registerCandidate(p);
   }
   for (const rl of Array.isArray(remoteLinks) ? remoteLinks : []) {
     const url = rl?.object?.url || "";
@@ -198,15 +356,31 @@ export async function fetchChangeContext(issueKey, cloudId = null, forgeApi = nu
     const appType = String(rl?.application?.type || "").toLowerCase();
     const pageId = extractConfluencePageId(url);
     if (pageId || appType.includes("confluence") || /confluence|\/wiki\//i.test(url)) {
-      ingestPage(
-        {
-          id: pageId || url || title,
-          title: title || `Confluence Page ${pageId || ""}`.trim(),
-          url,
-          source: "jira_remote_link"
-        },
-        pageId || url || title
-      );
+      registerCandidate({
+        id: pageId || url || title,
+        pageId,
+        title: title || `Confluence Page ${pageId || ""}`.trim(),
+        url,
+        source: "jira_remote_link"
+      });
+    }
+  }
+
+  // Live-verify up to 6 linked Confluence specifications via Confluence REST v2!
+  const candidateList = Array.from(candidatesMap.values()).slice(0, 6);
+  const checkedPages = await Promise.all(
+    candidateList.map((cand) => verifyConfluenceSpecPage(cand, client, route))
+  );
+
+  const confluencePages = [];
+  const unverifiedPages = [];
+  for (const cp of checkedPages) {
+    if (isGeneratedAuditDossier(cp.title)) {
+      auditDossiers.push(cp);
+    } else if (cp.verified) {
+      confluencePages.push(cp);
+    } else {
+      unverifiedPages.push(cp);
     }
   }
 
@@ -243,8 +417,8 @@ export async function fetchChangeContext(issueKey, cloudId = null, forgeApi = nu
     }
   }));
 
-  const confluencePages = Array.from(pagesMap.values());
   const linkedIssues = Array.from(linkedIssuesMap.values());
+  const hasTwgContribution = twg.status === "twg_live" && twg.rawNodesCount > 0;
 
   return {
     issue: {
@@ -257,6 +431,9 @@ export async function fetchChangeContext(issueKey, cloudId = null, forgeApi = nu
       status: fields.status?.name || "Unknown",
       statusCategory: fields.status?.statusCategory?.key || "",
       priority: fields.priority?.name || "",
+      duedate: fields.duedate || "",
+      fixVersions: (fields.fixVersions || []).map((v) => v?.name || String(v)).filter(Boolean),
+      components: (fields.components || []).map((c) => c?.name || String(c)).filter(Boolean),
       labels: fields.labels || [],
       updated: fields.updated || null,
       author: fields.creator
@@ -271,10 +448,12 @@ export async function fetchChangeContext(issueKey, cloudId = null, forgeApi = nu
       comments
     },
     graph: {
-      source: twg.status === "twg_live" ? "teamwork_graph_live_plus_jira" : "teamwork_graph_fused_jira_confluence",
+      source: hasTwgContribution ? "teamwork_graph_live_plus_jira" : "jira_confluence_verified",
       twgQueryStatus: twg.status,
-      twgNodesCount: 1 + confluencePages.length + linkedIssues.length + Math.min(5, comments.length),
+      twgErrorMessage: twg.errorMessage || null,
+      twgNodesCount: 1 + confluencePages.length + linkedIssues.length,
       confluencePages,
+      unverifiedPages,
       auditDossiers,
       linkedIssues
     }
@@ -282,8 +461,7 @@ export async function fetchChangeContext(issueKey, cloudId = null, forgeApi = nu
 }
 
 /**
- * Resolves a human-readable attester label "Display Name [accountId]" so dossiers and ledgers
- * show who signed, not just an opaque ID. Falls back to the raw accountId on any failure.
+ * Resolves a human-readable attester label "Display Name [accountId]".
  */
 export async function fetchCurrentUserLabel(accountId, forgeApi = null) {
   const id = String(accountId || "unknown-actor");
@@ -302,8 +480,8 @@ export async function fetchCurrentUserLabel(accountId, forgeApi = null) {
 }
 
 /**
- * Actively enforces Post-Seal Drift in Jira: adds the `clearance-drift-detected` label
- * and posts a deduplicated forensic drift alert comment using app context (safe in background triggers).
+ * Actively enforces Post-Seal Drift in Jira: adds `clearance-drift-detected` label
+ * and posts a deduplicated forensic drift alert comment.
  */
 export async function applyDriftActionToJira(
   { issueKey, sealedEvidenceHash, currentEvidenceHash, existingLabels = [], existingComments = [] },
@@ -332,7 +510,7 @@ export async function applyDriftActionToJira(
   const shortOld = String(sealedEvidenceHash || "").slice(0, 14);
   const alreadyCommented = existingComments.some((c) => JSON.stringify(c.body || "").includes(shortCur));
   if (!alreadyCommented && shortCur) {
-    const alertText = `[CLEARANCE DRIFT ALERT] Post-Seal Evidence Drift detected on ${issueKey}. Sealed SHA3-256 fingerprint (${shortOld}…) no longer matches live Jira/Teamwork Graph state (${shortCur}…). Release transition is blocked until controls are re-verified and a fresh NIST FIPS 204 ML-DSA-65 attestation is sealed.`;
+    const alertText = `[CLEARANCE DRIFT ALERT] Post-Seal Evidence Drift detected on ${issueKey}. Sealed SHA3-256 fingerprint (${shortOld}…) no longer matches live Jira/Confluence state (${shortCur}…). Release transition is blocked until controls are re-verified and a fresh NIST FIPS 204 ML-DSA-65 attestation is sealed.`;
     const res = await client
       .requestJira(route`/rest/api/3/issue/${issueKey}/comment`, {
         method: "POST",
@@ -353,35 +531,103 @@ export async function applyDriftActionToJira(
 }
 
 /**
- * Fetches recent active issues in a Jira project for the Clearance Command Center dashboard.
+ * Fetches recent active issues in a Jira project along with pagination honesty (`hasMore`).
  */
-export async function fetchProjectIssueKeys(projectKey, limit = 15, forgeApi = null) {
+export async function fetchProjectIssueKeys(projectKey, limit = 12, forgeApi = null) {
   const cleanProj = String(projectKey || "").trim().toUpperCase();
   if (!/^[A-Z][A-Z0-9_]+$/.test(cleanProj)) {
     throw new Error(`Invalid Jira project key "${projectKey}".`);
   }
   const { client, route } = await resolveClientAndRoute(forgeApi);
   const jql = `project = "${cleanProj}" ORDER BY updated DESC`;
+  const maxRes = Math.min(25, Math.max(1, limit));
   const res = await client.requestJira(
-    route`/rest/api/3/search/jql?jql=${jql}&maxResults=${Math.min(25, Math.max(1, limit))}&fields=key,summary,status`,
+    route`/rest/api/3/search/jql?jql=${jql}&maxResults=${maxRes}&fields=key,summary,status`,
     { headers: { Accept: "application/json" } }
   );
   if (!res.ok) {
     throw new Error(`Unable to search project ${cleanProj} (HTTP ${res.status}).`);
   }
   const data = await res.json();
-  return (data.issues || []).map((i) => i.key).filter(Boolean);
+  const keys = (data.issues || []).map((i) => i.key).filter(Boolean);
+  const hasMore = Boolean(data.nextPageToken || (data.isLast === false) || (typeof data.total === "number" && data.total > keys.length));
+  return { keys, hasMore, totalCount: typeof data.total === "number" ? data.total : null };
+}
+
+/**
+ * Lists accessible Confluence spaces so the Command Center can choose the exact target space.
+ */
+export async function listConfluenceSpaces(forgeApi = null) {
+  try {
+    const { client, route } = await resolveClientAndRoute(forgeApi);
+    const spacesRes = await client.requestConfluence(route`/wiki/api/v2/spaces?limit=50`, {
+      headers: { Accept: "application/json" }
+    });
+    if (!spacesRes?.ok) return [];
+    const spacesData = await spacesRes.json();
+    return (spacesData?.results || [])
+      .filter((s) => s?.key && s?.id)
+      .map((s) => ({
+        id: String(s.id),
+        key: String(s.key),
+        name: String(s.name || s.key),
+        type: String(s.type || "global")
+      }));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Picks the best Confluence space for a Jira project's Audit Dossiers rather than blindly
+ * taking spaces[0] (which could be Employee Onboarding or a personal space).
+ */
+export function selectBestConfluenceSpace(spaces = [], { preferredSpaceKey = null, projectKey = "", projectName = "" } = {}) {
+  if (!Array.isArray(spaces) || spaces.length === 0) return null;
+
+  if (preferredSpaceKey) {
+    const exactPref = spaces.find((s) => String(s.key || "").toUpperCase() === String(preferredSpaceKey).toUpperCase());
+    if (exactPref) return exactPref;
+  }
+
+  const cleanProjKey = String(projectKey || "").toUpperCase();
+  const cleanProjName = String(projectName || "").toLowerCase();
+
+  let best = spaces[0];
+  let bestScore = -Infinity;
+
+  for (const sp of spaces) {
+    const k = String(sp.key || "").toUpperCase();
+    const n = String(sp.name || "").toLowerCase();
+    const type = String(sp.type || "").toLowerCase();
+    let score = 0;
+
+    if (cleanProjKey && k === cleanProjKey) score += 100;
+    if (cleanProjName && cleanProjName.length >= 3 && (n.includes(cleanProjName) || cleanProjName.includes(n))) score += 60;
+    if (/\b(compliance|audit|security|governance|fintech|pci|hipaa|release|engineering|software|desarrollo)\b/i.test(n)) score += 35;
+    if (type === "personal" || k.startsWith("~")) score -= 60;
+    if (k === "EO" || /\b(onboarding|hr|people|social|events|marketing)\b/i.test(n)) score -= 45;
+
+    if (score > bestScore) {
+      bestScore = score;
+      best = sp;
+    }
+  }
+
+  return best;
 }
 
 /**
  * Publishes or updates (idempotent upsert with version bump) an Audit Dossier page in Confluence
  * and ensures a Jira Remote Link points back to it.
  */
-export async function publishConfluenceDossier({ issueKey, title, htmlBody, spaceKey = null }, forgeApi = null) {
+export async function publishConfluenceDossier(
+  { issueKey, projectKey = "", projectName = "", title, htmlBody, spaceKey = null },
+  forgeApi = null
+) {
   const { client, route } = await resolveClientAndRoute(forgeApi);
 
-  // 1. Resolve target Confluence space ID
-  const spacesRes = await client.requestConfluence(route`/wiki/api/v2/spaces?limit=25`, {
+  const spacesRes = await client.requestConfluence(route`/wiki/api/v2/spaces?limit=50`, {
     headers: { Accept: "application/json" }
   });
   if (!spacesRes.ok) {
@@ -392,11 +638,14 @@ export async function publishConfluenceDossier({ issueKey, title, htmlBody, spac
   if (spaces.length === 0) {
     throw new Error("No accessible Confluence space found. Create a Confluence space first.");
   }
-  const targetSpace = spaceKey
-    ? (spaces.find((s) => String(s.key || "").toUpperCase() === String(spaceKey).toUpperCase()) || spaces[0])
-    : spaces[0];
 
-  // 2. Check if a dossier with this exact title already exists in the space (idempotent upsert!)
+  const targetSpace = selectBestConfluenceSpace(spaces, {
+    preferredSpaceKey: spaceKey,
+    projectKey: projectKey || String(issueKey || "").split("-")[0],
+    projectName
+  });
+
+  // Check if a dossier with this exact title already exists in the space (idempotent upsert)
   let existingPage = null;
   try {
     const searchRes = await client.requestConfluence(
@@ -464,7 +713,6 @@ export async function publishConfluenceDossier({ issueKey, title, htmlBody, spac
   const webUi = page?._links?.webui || "";
   const pageUrl = baseUrl && webUi ? `${baseUrl}${webUi}` : webUi;
 
-  // 3. Link the published Confluence dossier back to the Jira issue (closing the Teamwork Graph loop!)
   if (pageUrl && !updated) {
     await client
       .requestJira(route`/rest/api/3/issue/${issueKey}/remotelink`, {

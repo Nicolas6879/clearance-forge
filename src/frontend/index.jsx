@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import ForgeReconciler, {
-  Badge,
   Box,
   Button,
   ButtonGroup,
@@ -31,10 +30,17 @@ function verdictAppearance(verdict) {
   return "removed";
 }
 
+function ScoreLozenge({ score, minScore = 80 }) {
+  return (
+    <Lozenge appearance={Number(score) >= Number(minScore) ? "success" : "removed"} isBold>
+      {`${score}/100`}
+    </Lozenge>
+  );
+}
+
 /**
  * Isolated action bar component so typing in the Forge UI Kit Textfield never re-renders
- * the parent DynamicTable (eliminating dropped keystrokes) and renders feedback right next
- * to the clicked buttons!
+ * the parent DynamicTable (eliminating dropped keystrokes) and renders feedback inline.
  */
 function SealActionBar({ issueKey, policyPack, verdict, onSealed, onPublished }) {
   const rationaleRef = useRef("");
@@ -53,21 +59,23 @@ function SealActionBar({ issueKey, policyPack, verdict, onSealed, onPublished })
       });
       if (res?.ok) {
         const isException = res.attestation.verdict === "NON_COMPLIANT_EXCEPTION";
+        const seqLabel = res.attestation.seq_num ? `#${res.attestation.seq_num} ` : "";
+        const dedupNote = res.deduplicated ? " (idempotent — already sealed for this exact state)" : "";
         setActionBanner({
           type: isException ? "warning" : "success",
           title: isException
-            ? "NON-COMPLIANT EXCEPTION Sealed in Forge SQL — this change did NOT pass its hard gates"
-            : `Quantum-Safe Seal Recorded in Forge SQL (${res.attestation.verdict})`,
-          body: `SHA3-256 seal ${res.attestation.seal_hash.slice(0, 16)}… signed with NIST FIPS 204 ML-DSA-65 (${res.chainIntegrity.pqcVerifiedCount}/${res.chainIntegrity.checkedCount} PQC-verified records).`
+            ? `NON-COMPLIANT EXCEPTION ${seqLabel}Sealed in Forge SQL — hard gates did NOT pass`
+            : `Quantum-Safe Seal ${seqLabel}Recorded in Forge SQL (${res.attestation.verdict})`,
+          body: `SHA3-256 seal ${res.attestation.seal_hash.slice(0, 16)}… signed with NIST FIPS 204 ML-DSA-65 (${res.chainIntegrity.pqcVerifiedCount}/${res.chainIntegrity.checkedCount} PQC-verified records)${dedupNote}.`
         });
         rationaleRef.current = "";
         setInputKey((k) => k + 1);
         await onSealed();
       } else {
         setActionBanner({
-          type: "warning",
-          title: "Release Gate Blocked Sealing",
-          body: res?.error || "Hard gate failed. Close required controls or enter an executive waiver rationale (>= 10 characters)."
+          type: res?.forbidden ? "error" : "warning",
+          title: res?.forbidden ? "Project Administrator Required" : "Release Gate Blocked Sealing",
+          body: res?.error || "Hard gate failed. Close required controls or supply a substantive Project Admin exception rationale (>= 15 chars, >= 3 distinct words)."
         });
       }
     } catch (err) {
@@ -91,7 +99,7 @@ function SealActionBar({ issueKey, policyPack, verdict, onSealed, onPublished })
         setActionBanner({
           type: "success",
           title: `Confluence Audit Dossier ${verb}`,
-          body: `${verb} "${res.dossier.title}" in Confluence space ${res.dossier.spaceKey} and linked to ${issueKey}.`,
+          body: `${verb} "${res.dossier.title}" in Confluence space ${res.dossier.spaceKey} (${res.dossier.spaceName || res.dossier.spaceKey}) and linked to ${issueKey}.`,
           url: res.dossier.url
         });
         await onPublished();
@@ -118,7 +126,7 @@ function SealActionBar({ issueKey, policyPack, verdict, onSealed, onPublished })
       <Text>
         <Strong>
           {verdict === "BLOCKED"
-            ? "Executive Waiver / Single-User Rationale (required >= 10 chars to seal BLOCKED change)"
+            ? "Project Admin Exception Rationale (ADMINISTER_PROJECTS required; >= 15 chars, >= 3 distinct words)"
             : "Attestation Note (optional — stored inside immutable ML-DSA-65 seal)"}
         </Strong>
       </Text>
@@ -126,7 +134,7 @@ function SealActionBar({ issueKey, policyPack, verdict, onSealed, onPublished })
         key={inputKey}
         name="rationale"
         defaultValue=""
-        placeholder="e.g. Executive emergency waiver 2026-01 or Q4 release board sign-off..."
+        placeholder="e.g. Emergency CISO incident override INC-2026-014 approved by change board..."
         onChange={(e) => {
           rationaleRef.current = e?.target?.value ?? "";
         }}
@@ -138,7 +146,7 @@ function SealActionBar({ issueKey, policyPack, verdict, onSealed, onPublished })
           isLoading={busyAction === "seal"}
           onClick={handleSeal}
         >
-          Seal Quantum-Safe Attestation (ML-DSA-65)
+          Seal (ML-DSA-65)
         </Button>
         <Button
           appearance="default"
@@ -146,7 +154,7 @@ function SealActionBar({ issueKey, policyPack, verdict, onSealed, onPublished })
           isLoading={busyAction === "dossier"}
           onClick={handlePublishDossier}
         >
-          Publish Confluence Audit Dossier
+          Publish Dossier
         </Button>
       </ButtonGroup>
 
@@ -172,7 +180,7 @@ function IssueClearancePanel({ issueKey }) {
     try {
       const res = await invoke("getIssueClearance", {
         issueKey,
-        policyPack: packOverride || policyPack
+        policyPack: packOverride || undefined
       });
       if (res?.ok) {
         setData(res);
@@ -185,7 +193,7 @@ function IssueClearancePanel({ issueKey }) {
     } finally {
       setLoading(false);
     }
-  }, [issueKey, policyPack]);
+  }, [issueKey]);
 
   useEffect(() => {
     loadAudit();
@@ -202,7 +210,7 @@ function IssueClearancePanel({ issueKey }) {
       <Box padding="space.200">
         <Inline space="space.100" alignBlock="center">
           <Spinner size="small" />
-          <Text>Evaluating Teamwork Graph traceability &amp; Forge SQL ledger for {issueKey}…</Text>
+          <Text>Evaluating verified Confluence specs, Teamwork Graph &amp; Forge SQL ledger for {issueKey}…</Text>
         </Inline>
       </Box>
     );
@@ -233,22 +241,24 @@ function IssueClearancePanel({ issueKey }) {
     ]
   }));
 
+  const graphStatusText = ev?.graphSummary?.twgQueryStatus === "twg_live"
+    ? "Teamwork Graph live + Confluence REST v2 verified"
+    : `Jira + Confluence REST v2 verified (TWG: ${ev?.graphSummary?.twgQueryStatus || "fallback"})`;
+
   return (
     <Box padding="space.150">
       <Stack space="space.200">
         <Inline spread="space-between" alignBlock="center">
           <Stack space="space.050">
             <Heading as="h3">CLEARANCE · Regulatory Change-Control Gate</Heading>
-            <Text>100% Runs on Atlassian · Teamwork Graph + Quantum-Safe Forge SQL (SHA3-256 + ML-DSA-65) + Rovo MCP</Text>
+            <Text>100% Runs on Atlassian · Verified Context Graph + Quantum-Safe Forge SQL (SHA3-256 + ML-DSA-65)</Text>
           </Stack>
           {ev && (
             <Inline space="space.100" alignBlock="center">
               <Lozenge appearance={verdictAppearance(ev.effectiveVerdict)} isBold>
                 {ev.effectiveVerdict.replace(/_/g, " ")}
               </Lozenge>
-              <Badge appearance={ev.score >= ev.minApprovalScore ? "added" : "important"}>
-                {ev.score}/100
-              </Badge>
+              <ScoreLozenge score={ev.score} minScore={ev.minApprovalScore} />
             </Inline>
           )}
         </Inline>
@@ -264,7 +274,7 @@ function IssueClearancePanel({ issueKey }) {
         {drift?.driftDetected && (
           <SectionMessage title="Post-Seal Evidence Drift Detected" appearance="warning">
             <Text>
-              This issue changed after its last Forge SQL ML-DSA-65 attestation ({drift.sealedEvidenceHash?.slice(0, 12)}… → {drift.currentEvidenceHash?.slice(0, 12)}…). Re-verify controls and seal a fresh quantum-safe attestation before release.
+              {`This issue changed after its last Forge SQL ML-DSA-65 seal (${drift.sealedEvidenceHash?.slice(0, 12)}… → ${drift.currentEvidenceHash?.slice(0, 12)}…). Re-verify controls and record a fresh quantum-safe attestation before release.`}
             </Text>
           </SectionMessage>
         )}
@@ -291,13 +301,13 @@ function IssueClearancePanel({ issueKey }) {
 
         {ev && (
           <SectionMessage
-            title={`Teamwork Graph Context (${ev.graphSummary.twgNodesCount} nodes · ${ev.graphSummary.confluencePagesCount} Confluence specs · ${ev.graphSummary.linkedIssuesCount} Jira links)`}
+            title={`Connected Graph Context (${ev.graphSummary.twgNodesCount} verified nodes · ${ev.graphSummary.confluencePagesCount} active Confluence specs · ${ev.graphSummary.linkedIssuesCount} Jira links)`}
             appearance="information"
           >
             <Text>
-              Evidence Fingerprint (SHA3-256): <Strong>{data.evidenceHash?.slice(0, 20)}…</Strong>
+              {`${graphStatusText} · Evidence SHA3-256: ${data.evidenceHash?.slice(0, 20)}…`}
               {data.latestAttestation
-                ? ` · Last Sealed: ${data.latestAttestation.verdict} · ${data.latestAttestation.pqc_algorithm || "ML-DSA-65"} (${data.latestAttestation.seal_hash?.slice(0, 12)}…)`
+                ? ` · Last Sealed: #${data.latestAttestation.seq_num ?? data.latestAttestation.id} ${data.latestAttestation.verdict} (${data.latestAttestation.seal_hash?.slice(0, 12)}…)`
                 : " · Status: Unsealed"}
             </Text>
           </SectionMessage>
@@ -309,7 +319,7 @@ function IssueClearancePanel({ issueKey }) {
           <SectionMessage title="Required Actions to Unlock Release Clearance" appearance="error">
             <Stack space="space.050">
               {ev.remediations.map((r, i) => (
-                <Text key={i}>• {r}</Text>
+                <Text key={i}>{`• ${r}`}</Text>
               ))}
             </Stack>
           </SectionMessage>
@@ -364,10 +374,38 @@ function ProjectCommandCenter({ projectKey }) {
         setNotice({ type: "success", title: "Project Policy Saved in Forge SQL", body: `Active policy for ${projectKey}: ${res.saved.policyName}` });
         await loadProject(nextPack);
       } else {
-        setNotice({ type: "error", title: "Save Policy Failed", body: res?.error || "Unable to save policy." });
+        setNotice({ type: "error", title: res?.forbidden ? "Project Administrator Required" : "Save Policy Failed", body: res?.error || "Unable to save policy." });
       }
     } catch (err) {
       setNotice({ type: "error", title: "Save Policy Error", body: err?.message || "Forge SQL error." });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveSpace = async (opt) => {
+    const nextSpace = opt?.value ?? "";
+    setSaving(true);
+    try {
+      const res = await invoke("saveProjectPolicy", {
+        projectKey,
+        policyPack: data?.policyPack,
+        confluenceSpaceKey: nextSpace
+      });
+      if (res?.ok) {
+        setNotice({
+          type: "success",
+          title: "Confluence Dossier Space Saved",
+          body: nextSpace
+            ? `Audit Dossiers for ${projectKey} will publish to Confluence space ${nextSpace}.`
+            : `Audit Dossiers for ${projectKey} will auto-select the best matching Confluence space.`
+        });
+        await loadProject();
+      } else {
+        setNotice({ type: "error", title: res?.forbidden ? "Project Administrator Required" : "Save Space Failed", body: res?.error || "Unable to save Confluence space." });
+      }
+    } catch (err) {
+      setNotice({ type: "error", title: "Save Space Error", body: err?.message || "Forge SQL error." });
     } finally {
       setSaving(false);
     }
@@ -384,13 +422,15 @@ function ProjectCommandCenter({ projectKey }) {
     );
   }
 
+  const minScore = data?.minApprovalScore ?? 80;
+
   const issueHead = {
     cells: [
       { key: "key", content: "Issue" },
       { key: "summary", content: "Summary" },
       { key: "score", content: "Score" },
       { key: "verdict", content: "Clearance Gate" },
-      { key: "specs", content: "Confluence Specs" },
+      { key: "specs", content: "Verified Specs" },
       { key: "seal", content: "Forge SQL Seal" }
     ]
   };
@@ -400,16 +440,16 @@ function ProjectCommandCenter({ projectKey }) {
     cells: [
       { key: "key", content: <Strong>{i.issueKey}</Strong> },
       { key: "summary", content: <Text>{i.summary}</Text> },
-      { key: "score", content: <Badge appearance={i.score >= 80 ? "added" : "important"}>{i.score}/100</Badge> },
+      { key: "score", content: <ScoreLozenge score={i.score} minScore={minScore} /> },
       { key: "verdict", content: <Lozenge appearance={verdictAppearance(i.verdict)} isBold>{i.verdict.replace(/_/g, " ")}</Lozenge> },
-      { key: "specs", content: <Text>{i.confluenceSpecsCount ?? 0} linked</Text> },
+      { key: "specs", content: <Text>{`${i.confluenceSpecsCount ?? 0} verified`}</Text> },
       { key: "seal", content: <Text>{i.sealHashShort ? `${i.sealHashShort}…` : "Unsealed"}</Text> }
     ]
   }));
 
   const ledgerHead = {
     cells: [
-      { key: "id", content: "#" },
+      { key: "id", content: "Seq #" },
       { key: "issue", content: "Issue" },
       { key: "verdict", content: "Sealed Verdict" },
       { key: "score", content: "Score" },
@@ -419,9 +459,9 @@ function ProjectCommandCenter({ projectKey }) {
   };
 
   const ledgerRows = (data?.recentAttestations || []).map((a) => ({
-    key: String(a.id || a.seal_hash),
+    key: String(a.seq_num || a.id || a.seal_hash),
     cells: [
-      { key: "id", content: <Text>#{a.id ?? "-"}</Text> },
+      { key: "id", content: <Text>{`#${a.seq_num ?? a.id ?? "-"}`}</Text> },
       { key: "issue", content: <Strong>{a.issue_key}</Strong> },
       {
         key: "verdict",
@@ -432,8 +472,8 @@ function ProjectCommandCenter({ projectKey }) {
           </Inline>
         )
       },
-      { key: "score", content: <Text>{a.score}/100</Text> },
-      { key: "hash", content: <Text>{String(a.seal_hash || "").slice(0, 18)}… ({a.pqc_algorithm || "ML-DSA-65"})</Text> },
+      { key: "score", content: <Text>{`${a.score}/100`}</Text> },
+      { key: "hash", content: <Text>{`${String(a.seal_hash || "").slice(0, 18)}… (${a.pqc_algorithm || "ML-DSA-65"})`}</Text> },
       { key: "at", content: <Text>{a.attested_at}</Text> }
     ]
   }));
@@ -441,13 +481,26 @@ function ProjectCommandCenter({ projectKey }) {
   const checkedCount = data?.chainIntegrity?.checkedCount || 0;
   const pqcCount = data?.chainIntegrity?.pqcVerifiedCount || 0;
   const chainOk = data?.chainIntegrity?.valid !== false;
+  const chainReason = data?.chainIntegrity?.reason || "";
 
   const ledgerBannerAppearance = !chainOk ? "error" : checkedCount === 0 ? "information" : "success";
   const ledgerBannerTitle = !chainOk
-    ? "WARNING: Forge SQL Quantum-Safe Ledger Integrity / ML-DSA-65 Signature Mismatch!"
+    ? `LEDGER INTEGRITY FAILURE: ${chainReason || "Chain or ML-DSA-65 verification failed"}`
     : checkedCount === 0
       ? "Forge SQL Quantum-Safe Audit Ledger: Ready (0 attestations sealed yet)"
       : `Forge SQL Quantum-Safe Ledger Integrity: VERIFIED (${checkedCount} SHA3-256 + ${pqcCount} ML-DSA-65 FIPS 204 signatures)`;
+
+  const sampleScopeLabel = data?.hasMoreIssues
+    ? `Sampled ${data?.counts?.total || 0} most recent issues in ${projectKey}`
+    : `Audited ${data?.counts?.total || 0} issue(s) in ${projectKey}`;
+
+  const spaceOptions = [
+    { label: "Auto-select best matching compliance/project space", value: "" },
+    ...(data?.availableSpaces || []).map((s) => ({
+      label: `${s.key} — ${s.name}`,
+      value: s.key
+    }))
+  ];
 
   return (
     <Box padding="space.300">
@@ -455,7 +508,7 @@ function ProjectCommandCenter({ projectKey }) {
         <Inline spread="space-between" alignBlock="center">
           <Stack space="space.050">
             <Heading as="h1">CLEARANCE Command Center · {projectKey}</Heading>
-            <Text>Autonomous Regulatory Change-Control · Teamwork Graph + Quantum-Safe Forge SQL + Rovo Agent &amp; MCP</Text>
+            <Text>Autonomous Regulatory Change-Control · Verified Context Graph + Quantum-Safe Forge SQL + Rovo Agent &amp; MCP</Text>
           </Stack>
           <Button appearance="primary" isDisabled={loading || saving} onClick={() => loadProject()}>
             Refresh Project Audit
@@ -464,14 +517,14 @@ function ProjectCommandCenter({ projectKey }) {
 
         <SectionMessage title={ledgerBannerTitle} appearance={ledgerBannerAppearance}>
           <Text>
-            {`Active Policy: ${data?.policyName} · Approved: ${data?.counts?.approved || 0} · Conditional: ${data?.counts?.conditional || 0} · Blocked: ${data?.counts?.blocked || 0} · Post-Seal Drift: ${data?.counts?.driftDetected || 0}`}
+            {`${sampleScopeLabel} · Active Policy: ${data?.policyName} (Threshold >= ${minScore}) · Approved: ${data?.counts?.approved || 0} · Conditional: ${data?.counts?.conditional || 0} · Blocked: ${data?.counts?.blocked || 0} · Post-Seal Drift: ${data?.counts?.driftDetected || 0}`}
           </Text>
         </SectionMessage>
 
         {((data?.counts?.driftDetected || 0) > 0 || (data?.counts?.activeExceptions || 0) > 0) && (
           <SectionMessage title="Active Compliance Attention Required" appearance="warning">
             <Text>
-              {`Open Post-Seal Drift: ${data?.counts?.driftDetected || 0} · Active Non-Compliant Exceptions: ${data?.counts?.activeExceptions || 0}. Jira Workflow Validator blocks release transitions until drifted changes are re-attested.`}
+              {`Open Post-Seal Drift: ${data?.counts?.driftDetected || 0} · Active Non-Compliant Exceptions: ${data?.counts?.activeExceptions || 0}. Attach "CLEARANCE Quantum-Safe Release Gate" in Project Settings → Workflows (Done / Release transition Validator) to physically block unsealed, drifted, or non-compliant transitions.`}
             </Text>
           </SectionMessage>
         )}
@@ -482,24 +535,35 @@ function ProjectCommandCenter({ projectKey }) {
           </SectionMessage>
         )}
 
-        <Box>
-          <Text><Strong>Default Regulated Industry Policy Pack (Stored in Forge SQL)</Strong></Text>
-          <Select
-            options={POLICY_OPTIONS}
-            value={POLICY_OPTIONS.find((o) => o.value === data?.policyPack) || POLICY_OPTIONS[0]}
-            onChange={handleSavePolicy}
-            isDisabled={saving}
-          />
-        </Box>
+        <Inline space="space.300">
+          <Box>
+            <Text><Strong>Default Regulated Industry Policy Pack (Project Admin Only)</Strong></Text>
+            <Select
+              options={POLICY_OPTIONS}
+              value={POLICY_OPTIONS.find((o) => o.value === data?.policyPack) || POLICY_OPTIONS[0]}
+              onChange={handleSavePolicy}
+              isDisabled={saving}
+            />
+          </Box>
+          <Box>
+            <Text><Strong>Target Confluence Space for Audit Dossiers</Strong></Text>
+            <Select
+              options={spaceOptions}
+              value={spaceOptions.find((o) => o.value === (data?.confluenceSpaceKey || "")) || spaceOptions[0]}
+              onChange={handleSaveSpace}
+              isDisabled={saving}
+            />
+          </Box>
+        </Inline>
 
-        <Heading as="h2">Active Regulated Changes</Heading>
+        <Heading as="h2">{`Recent Regulated Changes (${sampleScopeLabel})`}</Heading>
         <DynamicTable head={issueHead} rows={issueRows} emptyView={<Text>No issues found in project {projectKey}.</Text>} />
 
         <Heading as="h2">Immutable Quantum-Safe Attestation Ledger (Forge SQL · SHA3-256 + ML-DSA-65)</Heading>
         <DynamicTable
           head={ledgerHead}
           rows={ledgerRows}
-          emptyView={<Text>No attestations sealed yet. Open any Jira issue and click "Seal Quantum-Safe Attestation (ML-DSA-65)".</Text>}
+          emptyView={<Text>No attestations sealed yet. Open any Jira issue and click "Seal (ML-DSA-65)".</Text>}
         />
       </Stack>
     </Box>

@@ -26,6 +26,11 @@ function extractCloudId(event) {
   return event?.context?.cloudId || null;
 }
 
+function formatErr(err) {
+  const detail = err?.context?.debug?.sqlMessage || err?.context?.debug?.message || err?.message || "Unexpected Forge error";
+  return String(detail);
+}
+
 // ============================================================================
 // 1. Native Forge UI Resolver (jira:issuePanel & jira:projectPage)
 // ============================================================================
@@ -40,14 +45,9 @@ resolver.define("getIssueClearance", async ({ payload, context }) => {
       cloudId: context?.cloudId || null
     });
   } catch (err) {
-    return { ok: false, error: err.message };
+    return { ok: false, error: formatErr(err) };
   }
 });
-
-function formatErr(err) {
-  const detail = err?.context?.debug?.sqlMessage || err?.context?.debug?.message || err?.message || "Unexpected Forge error";
-  return String(detail);
-}
 
 resolver.define("sealAttestation", async ({ payload, context }) => {
   const issueKey = payload?.issueKey || context?.extension?.issue?.key;
@@ -75,7 +75,7 @@ resolver.define("publishDossier", async ({ payload, context }) => {
       cloudId: context?.cloudId || null
     });
   } catch (err) {
-    return { ok: false, error: err.message };
+    return { ok: false, error: formatErr(err) };
   }
 });
 
@@ -88,20 +88,28 @@ resolver.define("getProjectReadiness", async ({ payload, context }) => {
       cloudId: context?.cloudId || null
     });
   } catch (err) {
-    return { ok: false, error: err.message };
+    return { ok: false, error: formatErr(err) };
   }
 });
 
 resolver.define("saveProjectPolicy", async ({ payload, context }) => {
   const projectKey = payload?.projectKey || context?.extension?.project?.key;
-  if (!projectKey || !payload?.policyPack) {
-    return { ok: false, error: "projectKey and policyPack are required." };
+  if (!projectKey) {
+    return { ok: false, error: "projectKey is required." };
   }
   try {
-    const saved = await updateProjectPolicySetting(projectKey, payload.policyPack, context?.accountId || "project-admin");
-    return { ok: true, saved };
+    return await updateProjectPolicySetting(
+      projectKey,
+      payload?.policyPack || null,
+      context?.accountId || "project-admin",
+      null,
+      {
+        confluenceSpaceKey: payload?.confluenceSpaceKey,
+        allowAdminException: payload?.allowAdminException
+      }
+    );
   } catch (err) {
-    return { ok: false, error: err.message };
+    return { ok: false, error: formatErr(err) };
   }
 });
 
@@ -166,7 +174,7 @@ export async function recordAuditAttestationAction(event) {
       cloudId: extractCloudId(event)
     });
   } catch (err) {
-    return { ok: false, error: err.message };
+    return { ok: false, error: formatErr(err) };
   }
 }
 

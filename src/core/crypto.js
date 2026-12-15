@@ -77,12 +77,6 @@ export function verifyMlDsa65Signature(sealHash, signatureB64, publicKeyB64) {
   }
 }
 
-/**
- * Computes a deterministic SHA3-256 fingerprint of the regulatory evidence state
- * for a Jira change. Any later edit to summary, status, description, linked
- * Confluence specs, open blockers, or approvers changes this hash -> triggering
- * automatic Post-Seal Drift detection!
- */
 const INTERNAL_SYSTEM_LABELS = new Set(["clearance-drift-detected", "clearance-sealed"]);
 
 function isClearanceSystemComment(body) {
@@ -90,6 +84,31 @@ function isClearanceSystemComment(body) {
   return raw.includes("[CLEARANCE DRIFT ALERT]");
 }
 
+/**
+ * Extracts a canonical numeric page ID from either a Confluence ARI, URL, or raw ID
+ * so Teamwork Graph and Jira Remote Link always produce the EXACT SAME hash!
+ */
+export function canonicalPageKey(page) {
+  const rawId = String(page?.pageId || page?.id || "").trim();
+  const ariMatch = rawId.match(/\/(?:page|content)\/(\d+)$/i);
+  const urlMatch = String(page?.url || "").match(/\/pages\/(\d+)|pageId=(\d+)/i);
+  const idPart = ariMatch?.[1] || urlMatch?.[1] || urlMatch?.[2] || rawId;
+  const titlePart = String(page?.title || "").trim();
+  const verPart = page?.confluenceVersion ? `@v${page.confluenceVersion}` : "";
+  return `${idPart}:${titlePart}${verPart}`;
+}
+
+/**
+ * Computes a deterministic, identity-invariant SHA3-256 fingerprint of the regulatory
+ * evidence state for a Jira change.
+ *
+ * Intentionally EXCLUDES `issue.status` so transitioning an approved, sealed change
+ * from "Ready for Release" -> "Done" does NOT trigger false Post-Seal Drift.
+ * Intentionally INCLUDES summary, description (canonical ADF), priority, duedate,
+ * fixVersions, components, non-system labels, non-system comments, verified Confluence
+ * specs + versions, open blockers, and control outcomes so ANY silent scope or evidence
+ * tampering is caught identically by BOTH the UI Panel and the background Jira Trigger!
+ */
 export function computeEvidenceHash(changeContext, evaluation) {
   const issue = changeContext?.issue || {};
   const graph = changeContext?.graph || {};
@@ -104,11 +123,17 @@ export function computeEvidenceHash(changeContext, evaluation) {
         body: c.body ?? ""
       }))
   );
+  const verifiedPages = (graph.confluencePages || []).filter(
+    (p) => p?.verified !== false && !/\[CLEARANCE Audit Dossier\]/i.test(String(p?.title || ""))
+  );
+
   const canonicalPayload = {
     issueKey: issue.key || "",
     summary: String(issue.summary || "").trim(),
-    status: String(issue.status || "").trim(),
     priority: String(issue.priority || "").trim(),
+    duedate: String(issue.duedate || "").trim(),
+    fixVersions: [...(issue.fixVersions || [])].map((v) => String(v)).sort(),
+    components: [...(issue.components || [])].map((c) => String(c)).sort(),
     labels: [...(issue.labels || [])]
       .map((l) => String(l))
       .filter((l) => !INTERNAL_SYSTEM_LABELS.has(l.toLowerCase()))
@@ -120,15 +145,14 @@ export function computeEvidenceHash(changeContext, evaluation) {
     verdict: evaluation?.verdict || "",
     controls: (evaluation?.controls || []).map((c) => ({ id: c.id, passed: Boolean(c.passed) })),
     approvers: (evaluation?.independentApprovers || []).map((a) => a.accountId).sort(),
-    confluencePages: (graph.confluencePages || []).map((p) => `${p.id || ""}:${p.title || ""}`).sort(),
+    confluencePages: verifiedPages.map(canonicalPageKey).sort(),
     openBlockers: (evaluation?.openBlockers || []).map((b) => `${b.key}:${b.status}`).sort()
   };
   return sha3Hex(canonicalPayload);
 }
 
 /**
- * Legacy (v2.x) evidence fingerprint, kept ONLY so seals created before the canonical ADF
- * serialization shipped do not raise false Post-Seal Drift alarms. It cannot see description edits.
+ * Legacy (v2.x) evidence fingerprint helper kept for backward-compatibility tests.
  */
 export function computeLegacyEvidenceHash(changeContext, evaluation) {
   const issue = changeContext?.issue || {};
@@ -180,10 +204,11 @@ export function computeChainSealHash({
 
 /**
  * Verifies an ordered list (oldest -> newest) of Forge SQL attestation rows:
- * 1. Validates SHA3-256 prev_hash -> seal_hash chain continuity.
- * 2. Cryptographically verifies every NIST FIPS 204 ML-DSA-65 post-quantum signature!
+ * 1. Validates contiguous sequence (if seq_num present) & SHA3-256 prev_hash -> seal_hash continuity.
+ * 2. Validates recomputed SHA3-256 seal_hash (catches SQL row tampering).
+ * 3. Cryptographically verifies every NIST FIPS 204 ML-DSA-65 signature (and optional expectedSitePublicKey).
  */
-export function verifyLedgerChain(records = []) {
+export function verifyLedgerChain(records = [], { expectedPublicKeyB64 = null } = {}) {
   if (!Array.isArray(records) || records.length === 0) {
     return {
       valid: true,
@@ -192,6 +217,7 @@ export function verifyLedgerChain(records = []) {
       hashAlgorithm: HASH_ALGORITHM,
       pqcAlgorithm: PQC_ALGORITHM,
       brokenAtId: null,
+      errorType: null,
       reason: "EMPTY_LEDGER"
     };
   }
@@ -201,8 +227,10 @@ export function verifyLedgerChain(records = []) {
 
   for (let i = 0; i < records.length; i++) {
     const r = records[i];
+    const rowNum = r.seq_num ?? r.seqNum ?? r.id ?? (i + 1);
     const rowPrev = r.prev_hash ?? r.prevHash ?? GENESIS_HASH;
     const rowSeal = r.seal_hash ?? r.sealHash ?? "";
+
     if (rowPrev !== expectedPrev) {
       return {
         valid: false,
@@ -210,10 +238,12 @@ export function verifyLedgerChain(records = []) {
         pqcVerifiedCount,
         hashAlgorithm: HASH_ALGORITHM,
         pqcAlgorithm: PQC_ALGORITHM,
-        brokenAtId: r.id ?? i,
-        reason: `BROKEN_PREV_HASH_LINK at record ${r.id ?? i}`
+        brokenAtId: rowNum,
+        errorType: "CHAIN_FORK",
+        reason: `BROKEN_PREV_HASH_LINK at record #${rowNum}`
       };
     }
+
     const recomputed = computeChainSealHash({
       issueKey: r.issue_key ?? r.issueKey,
       projectKey: r.project_key ?? r.projectKey,
@@ -226,6 +256,7 @@ export function verifyLedgerChain(records = []) {
       attestedAt: r.attested_at ?? r.attestedAt,
       rationale: r.rationale ?? ""
     });
+
     if (recomputed !== rowSeal) {
       return {
         valid: false,
@@ -233,14 +264,27 @@ export function verifyLedgerChain(records = []) {
         pqcVerifiedCount,
         hashAlgorithm: HASH_ALGORITHM,
         pqcAlgorithm: PQC_ALGORITHM,
-        brokenAtId: r.id ?? i,
-        reason: `SEAL_HASH_MISMATCH at record ${r.id ?? i} (tampering detected)`
+        brokenAtId: rowNum,
+        errorType: "HASH_TAMPER",
+        reason: `SEAL_HASH_MISMATCH at record #${rowNum} (row tampering detected)`
       };
     }
 
     const pqcSig = r.pqc_signature ?? r.pqcSignature ?? null;
     const pqcPub = r.pqc_public_key ?? r.pqcPublicKey ?? null;
     if (pqcSig || pqcPub) {
+      if (expectedPublicKeyB64 && pqcPub !== expectedPublicKeyB64) {
+        return {
+          valid: false,
+          checkedCount: i + 1,
+          pqcVerifiedCount,
+          hashAlgorithm: HASH_ALGORITHM,
+          pqcAlgorithm: PQC_ALGORITHM,
+          brokenAtId: rowNum,
+          errorType: "PUBLIC_KEY_MISMATCH",
+          reason: `PQC_PUBLIC_KEY_MISMATCH at record #${rowNum} (signed by unknown key)`
+        };
+      }
       const sigValid = verifyMlDsa65Signature(rowSeal, pqcSig, pqcPub);
       if (!sigValid) {
         return {
@@ -249,8 +293,9 @@ export function verifyLedgerChain(records = []) {
           pqcVerifiedCount,
           hashAlgorithm: HASH_ALGORITHM,
           pqcAlgorithm: PQC_ALGORITHM,
-          brokenAtId: r.id ?? i,
-          reason: `PQC_SIGNATURE_INVALID at record ${r.id ?? i} (ML-DSA-65 verification failed)`
+          brokenAtId: rowNum,
+          errorType: "PQC_SIGNATURE_INVALID",
+          reason: `PQC_SIGNATURE_INVALID at record #${rowNum} (ML-DSA-65 verification failed)`
         };
       }
       pqcVerifiedCount += 1;
@@ -266,6 +311,7 @@ export function verifyLedgerChain(records = []) {
     hashAlgorithm: HASH_ALGORITHM,
     pqcAlgorithm: PQC_ALGORITHM,
     brokenAtId: null,
+    errorType: null,
     headHash: expectedPrev,
     reason: pqcVerifiedCount === records.length ? "CHAIN_AND_ML_DSA_65_VERIFIED" : "CHAIN_VERIFIED"
   };

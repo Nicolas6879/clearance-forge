@@ -7,10 +7,16 @@ function escXml(str) {
     .replace(/'/g, "&apos;");
 }
 
+function formatSourceLabel(src) {
+  if (src === "teamwork_graph_twg") return "Teamwork Graph (/graphql/twg) + Confluence REST v2 Verified";
+  if (src === "jira_remote_link") return "Jira Remote Link (Confluence REST v2 Verified)";
+  return String(src || "Verified Confluence API");
+}
+
 /**
  * Generates an auditor-ready, clean-layout Confluence Storage Format (XHTML) Change-Control Dossier
  * containing full Teamwork Graph traceability, 6-control compliance scorecard,
- * Separation of Duties proof, and immutable Forge SQL SHA3-256 + NIST FIPS 204 ML-DSA-65 seal metadata.
+ * Separation of Duties proof, and complete offline-verifiable NIST FIPS 204 ML-DSA-65 cryptographic material.
  */
 export function buildConfluenceDossierHtml({
   evaluation,
@@ -20,7 +26,7 @@ export function buildConfluenceDossierHtml({
   driftStatus,
   generatedAt = new Date().toISOString()
 }) {
-  const verdict = evaluation?.verdict || "UNKNOWN";
+  const verdict = evaluation?.effectiveVerdict || evaluation?.verdict || "UNKNOWN";
   const badgeColor = verdict === "APPROVED" ? "Green" : verdict === "CONDITIONAL" ? "Yellow" : "Red";
 
   const controlRows = (evaluation?.controls || []).map((c) => `
@@ -33,43 +39,66 @@ export function buildConfluenceDossierHtml({
   `).join("");
 
   const specPages = (graph?.confluencePages || []).filter(
-    (p) => !/\[CLEARANCE Audit Dossier\]/i.test(String(p?.title || ""))
+    (p) => p?.verified !== false && !/\[CLEARANCE Audit Dossier\]/i.test(String(p?.title || ""))
   );
   const specRows = specPages.length > 0
     ? specPages.map((p) => `
       <tr>
-        <td><p><strong>${escXml(p.title)}</strong></p></td>
-        <td><p>${escXml(p.source || "teamwork_graph")}</p></td>
-        <td><p>${p.url ? `<a href="${escXml(p.url)}">Open Linked Specification</a>` : escXml(p.id || "Linked")}</p></td>
+        <td><p><strong>${escXml(p.title)}</strong>${p.confluenceVersion ? ` (v${escXml(p.confluenceVersion)})` : ""}</p></td>
+        <td><p>${escXml(formatSourceLabel(p.source))}</p></td>
+        <td><p>${p.url ? `<a href="${escXml(p.url)}">Open Verified Specification</a>` : escXml(p.pageId || p.id || "Verified")}</p></td>
       </tr>
     `).join("")
-    : `<tr><td colspan="3"><p><em>No linked Confluence specifications found in Teamwork Graph.</em></p></td></tr>`;
+    : `<tr><td colspan="3"><p><em>No verified active Confluence specifications found.</em></p></td></tr>`;
 
   const approverList = (evaluation?.independentApprovers || []).length > 0
     ? evaluation.independentApprovers.map((a) => `<li><p><strong>${escXml(a.displayName)}</strong> (${escXml(a.source)})</p></li>`).join("")
-    : `<li><p><em>No independent approver recorded (Separation of Duties gap).</em></p></li>`;
+    : `<li><p><em>No affirmative independent approver recorded (Separation of Duties gap).</em></p></li>`;
 
   const scoreNote = evaluation?.cappedByHardGate
     ? `${evaluation.score} / 100 (capped from ${evaluation.rawScore} by failed Hard Gate)`
     : `${evaluation?.score ?? 0} / 100`;
+
+  const recordNum = attestation?.seq_num ?? attestation?.id ?? "SEALED";
+  const fullSeal = attestation?.seal_hash || "";
+  const fullSig = attestation?.pqc_signature || "";
+  const fullPub = attestation?.pqc_public_key || "";
+  const offlineVerifyCmd = fullSeal && fullSig && fullPub
+    ? `node harness/verify-seal.mjs --seal ${fullSeal} --sig ${fullSig} --pub ${fullPub}`
+    : "";
 
   const sealBlock = attestation
     ? `
       <table data-layout="wide">
         <colgroup><col style="width:28%"/><col style="width:72%"/></colgroup>
         <tbody>
-          <tr><th><p>Ledger Record ID</p></th><td><p>#${escXml(attestation.id ?? "SEALED")}</p></td></tr>
+          <tr><th><p>Ledger Sequence #</p></th><td><p>#${escXml(recordNum)}</p></td></tr>
+          <tr><th><p>Sealed Verdict</p></th><td><p><strong>${escXml(attestation.verdict || "")}</strong></p></td></tr>
           <tr><th><p>Evidence Hash (SHA3-256 · FIPS 202)</p></th><td><p><code>${escXml(attestation.evidence_hash || evidenceHash)}</code></p></td></tr>
-          <tr><th><p>Chain Seal Hash (SHA3-256)</p></th><td><p><code>${escXml(attestation.seal_hash || "")}</code></p></td></tr>
+          <tr><th><p>Chain Seal Hash (SHA3-256)</p></th><td><p><code>${escXml(fullSeal)}</code></p></td></tr>
           <tr><th><p>Previous Chain Hash</p></th><td><p><code>${escXml(attestation.prev_hash || "")}</code></p></td></tr>
-          <tr><th><p>Post-Quantum Digital Signature</p></th><td><p><strong>${escXml(attestation.pqc_algorithm || "ML-DSA-65 (NIST FIPS 204)")}</strong> · <code>${escXml(String(attestation.pqc_signature || "").slice(0, 56))}…</code></p></td></tr>
-          <tr><th><p>Offline Zero-Trust Verification</p></th><td><p>Verify independently without trusting CLEARANCE:<br/><code>node harness/verify-seal.mjs --seal ${escXml(attestation.seal_hash || "")} --sig &lt;signature_b64&gt; --pub &lt;public_key_b64&gt;</code></p></td></tr>
+          <tr><th><p>Post-Quantum Digital Signature</p></th><td><p><strong>${escXml(attestation.pqc_algorithm || "ML-DSA-65 (NIST FIPS 204)")}</strong> · <code>${escXml(String(fullSig).slice(0, 56))}…</code> (3,309 bytes — full key &amp; signature below)</p></td></tr>
           <tr><th><p>Attested By</p></th><td><p>${escXml(attestation.attested_by || "Unknown")}</p></td></tr>
           <tr><th><p>Attested At (UTC)</p></th><td><p>${escXml(attestation.attested_at || generatedAt)}</p></td></tr>
           <tr><th><p>Drift Check</p></th><td><p><strong>${escXml(driftStatus?.status || "SEAL_INTACT")}</strong></p></td></tr>
           <tr><th><p>Rationale</p></th><td><p>${escXml(attestation.rationale || "Standard regulatory gate sign-off")}</p></td></tr>
         </tbody>
       </table>
+      ${offlineVerifyCmd ? `
+      <ac:structured-macro ac:name="expand">
+        <ac:parameter ac:name="title">Offline Zero-Trust Verification Material (Full ML-DSA-65 Public Key, Signature &amp; CLI Command)</ac:parameter>
+        <ac:rich-text-body>
+          <p>Run this exact command locally (zero trust in CLEARANCE or Atlassian required) to cryptographically verify this NIST FIPS 204 ML-DSA-65 seal:</p>
+          <ac:structured-macro ac:name="code">
+            <ac:parameter ac:name="language">bash</ac:parameter>
+            <ac:plain-text-body><![CDATA[${offlineVerifyCmd}]]></ac:plain-text-body>
+          </ac:structured-macro>
+          <p><strong>Full ML-DSA-65 Public Key (base64, 1,952 bytes):</strong></p>
+          <p><code>${escXml(fullPub)}</code></p>
+          <p><strong>Full ML-DSA-65 Signature (base64, 3,309 bytes):</strong></p>
+          <p><code>${escXml(fullSig)}</code></p>
+        </ac:rich-text-body>
+      </ac:structured-macro>` : ""}
     `
     : `<p><em>Not yet sealed in Forge SQL ledger. Current live Evidence SHA3-256: <code>${escXml(evidenceHash)}</code></em></p>`;
 
@@ -89,7 +118,7 @@ export function buildConfluenceDossierHtml({
     <tr><th><p>Industry</p></th><td><p>${escXml(evaluation?.industry)}</p></td></tr>
     <tr><th><p>Readiness Score</p></th><td><p><strong>${escXml(scoreNote)}</strong> (Threshold: ${evaluation?.minApprovalScore ?? 80})</p></td></tr>
     <tr><th><p>Verdict</p></th><td><p><ac:structured-macro ac:name="status"><ac:parameter ac:name="colour">${badgeColor}</ac:parameter><ac:parameter ac:name="title">${escXml(verdict)}</ac:parameter></ac:structured-macro></p></td></tr>
-    <tr><th><p>Teamwork Graph Coverage</p></th><td><p>${evaluation?.graphSummary?.twgNodesCount ?? 0} nodes (${evaluation?.graphSummary?.confluencePagesCount ?? 0} Confluence specs, ${evaluation?.graphSummary?.linkedIssuesCount ?? 0} Jira links, ${evaluation?.graphSummary?.distinctParticipantsCount ?? 0} participants)</p></td></tr>
+    <tr><th><p>Connected Context Graph</p></th><td><p>${evaluation?.graphSummary?.twgNodesCount ?? 0} verified graph nodes (${evaluation?.graphSummary?.confluencePagesCount ?? 0} verified Confluence specs, ${evaluation?.graphSummary?.linkedIssuesCount ?? 0} Jira links, ${evaluation?.graphSummary?.distinctParticipantsCount ?? 0} participants · TWG status: <code>${escXml(graph?.twgQueryStatus || "unknown")}</code>)</p></td></tr>
   </tbody>
 </table>
 
@@ -105,11 +134,11 @@ export function buildConfluenceDossierHtml({
 <h2>3. Separation of Duties (Independent Approvers)</h2>
 <ul>${approverList}</ul>
 
-<h2>4. Teamwork Graph Linked Specifications &amp; SOPs</h2>
+<h2>4. Verified Confluence Specifications &amp; SOPs</h2>
 <table data-layout="wide">
-  <colgroup><col style="width:45%"/><col style="width:25%"/><col style="width:30%"/></colgroup>
+  <colgroup><col style="width:40%"/><col style="width:35%"/><col style="width:25%"/></colgroup>
   <thead>
-    <tr><th><p>Document Title</p></th><th><p>Discovery Source</p></th><th><p>Reference</p></th></tr>
+    <tr><th><p>Document Title</p></th><th><p>Discovery &amp; Verification Source</p></th><th><p>Reference</p></th></tr>
   </thead>
   <tbody>${specRows}</tbody>
 </table>

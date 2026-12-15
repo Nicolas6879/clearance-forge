@@ -1,20 +1,27 @@
-import { computeEvidenceHash, computeLegacyEvidenceHash, detectPostSealDrift } from "../core/crypto.js";
+import { computeEvidenceHash, detectPostSealDrift } from "../core/crypto.js";
 import { buildConfluenceDossierHtml, buildDossierTitle } from "../core/dossier.js";
-import { POLICY_PACKS, evaluateClearance, resolvePolicyPack } from "../core/policies.js";
+import {
+  POLICY_PACKS,
+  evaluateClearance,
+  resolvePolicyPack,
+  validateExceptionRationale
+} from "../core/policies.js";
 import {
   appendAttestation,
   attachDossierToLatestAttestation,
   getLatestAttestation,
   getProjectLedger,
-  getProjectPolicy,
+  getProjectPolicySettings,
   recordDriftEvent,
   setProjectPolicy
 } from "./ledger.js";
 import {
   applyDriftActionToJira,
+  checkProjectAdminPermission,
   fetchChangeContext,
   fetchCurrentUserLabel,
   fetchProjectIssueKeys,
+  listConfluenceSpaces,
   publishConfluenceDossier
 } from "./teamworkGraph.js";
 
@@ -24,16 +31,17 @@ export async function evaluateIssueWithLedger(
 ) {
   const changeContext = await fetchChangeContext(issueKey, cloudId, forgeApi, { useApp });
   const projectKey = changeContext.issue.projectKey;
-  const resolvedPack = policyPack
-    ? resolvePolicyPack(policyPack)
-    : await getProjectPolicy(projectKey, sqlClient).catch(() => resolvePolicyPack(null));
+  const settings = await getProjectPolicySettings(projectKey, sqlClient).catch(() => ({
+    policy: resolvePolicyPack(null),
+    confluenceSpaceKey: null,
+    allowAdminException: false
+  }));
+  const resolvedPack = policyPack ? resolvePolicyPack(policyPack) : settings.policy;
 
   const evaluation = evaluateClearance(changeContext, resolvedPack.id);
   const evidenceHash = computeEvidenceHash(changeContext, evaluation);
   const latestAttestation = await getLatestAttestation(changeContext.issue.key, sqlClient).catch(() => null);
-  const drift = detectPostSealDrift(evidenceHash, latestAttestation, [
-    computeLegacyEvidenceHash(changeContext, evaluation)
-  ]);
+  const drift = detectPostSealDrift(evidenceHash, latestAttestation);
 
   const effectiveVerdict = drift.driftDetected ? "DRIFT_DETECTED_POST_SEAL" : evaluation.verdict;
 
@@ -41,6 +49,18 @@ export async function evaluateIssueWithLedger(
     ok: true,
     issueKey: changeContext.issue.key,
     projectKey,
+    projectName: changeContext.issue.projectName || "",
+    projectSettings: {
+      policyPack: settings.policy.id,
+      confluenceSpaceKey: settings.confluenceSpaceKey,
+      allowAdminException: settings.allowAdminException
+    },
+    issueContext: {
+      authorId: changeContext.issue.author?.accountId || null,
+      assigneeId: changeContext.issue.assignee?.accountId || null,
+      labels: changeContext.issue.labels || [],
+      comments: changeContext.issue.comments || []
+    },
     evaluation: {
       ...evaluation,
       effectiveVerdict
@@ -64,8 +84,16 @@ export async function traceIssueGraph(
   const edges = [];
 
   for (const page of ctx.graph.confluencePages) {
-    const nodeId = `confluence:${page.id || page.title}`;
-    nodes.push({ id: nodeId, type: "ConfluencePage", label: page.title, url: page.url, source: page.source });
+    const nodeId = `confluence:${page.pageId || page.id || page.title}`;
+    nodes.push({
+      id: nodeId,
+      type: "ConfluencePage",
+      label: page.title,
+      url: page.url,
+      source: page.source,
+      verified: page.verified,
+      version: page.confluenceVersion || null
+    });
     edges.push({ from: ctx.issue.key, to: nodeId, relation: "DOCUMENTED_BY_SPEC" });
   }
   for (const li of ctx.graph.linkedIssues) {
@@ -87,14 +115,17 @@ export async function traceIssueGraph(
     projectKey: ctx.issue.projectKey,
     graphSource: ctx.graph.source,
     twgQueryStatus: ctx.graph.twgQueryStatus,
+    twgErrorMessage: ctx.graph.twgErrorMessage || null,
     counts: {
       nodes: nodes.length,
       edges: edges.length,
       confluencePages: ctx.graph.confluencePages.length,
+      unverifiedPages: (ctx.graph.unverifiedPages || []).length,
       linkedIssues: ctx.graph.linkedIssues.length
     },
     nodes,
-    edges
+    edges,
+    unverifiedPages: ctx.graph.unverifiedPages || []
   };
 }
 
@@ -106,24 +137,54 @@ export async function sealIssueAttestation(
     attestedBy = "clearance-user",
     cloudId = null,
     forgeApi = undefined,
-    sqlClient = null
+    sqlClient = null,
+    secretStore = null
   } = {}
 ) {
   const report = await evaluateIssueWithLedger(issueKey, { policyPack, cloudId, forgeApi, sqlClient });
   const { evaluation, evidenceHash, projectKey } = report;
   const cleanRationale = String(rationale || "").trim();
 
-  // Zero-trust guardrail: BLOCKED changes cannot be sealed without explicit written waiver (>=10 chars)
-  if (evaluation.verdict === "BLOCKED" && cleanRationale.length < 10) {
-    return {
-      ok: false,
-      blocked: true,
-      issueKey: report.issueKey,
-      verdict: evaluation.verdict,
-      score: evaluation.score,
-      failedHardGates: evaluation.failedHardGates,
-      error: `Cannot seal BLOCKED change ${report.issueKey} (${evaluation.score}/100). Close failed hard gates (${evaluation.failedHardGates.map((g) => g.code).join(", ")}) or supply an explicit waiver rationale (>= 10 characters).`
-    };
+  let storedRationale = cleanRationale || `Verified ${evaluation.score}/100 under ${evaluation.policyPack}`;
+
+  // Zero-trust guardrail for BLOCKED changes:
+  // 1) Require substantive rationale (>=15 chars, >=3 distinct words, >=6 unique chars — blocks "aaaaaaaaaa")
+  // 2) Require Jira Project Administrator role (ADMINISTER_PROJECTS)
+  if (evaluation.verdict === "BLOCKED") {
+    const rationaleCheck = validateExceptionRationale(cleanRationale);
+    if (!rationaleCheck.ok) {
+      return {
+        ok: false,
+        blocked: true,
+        issueKey: report.issueKey,
+        verdict: evaluation.verdict,
+        score: evaluation.score,
+        failedHardGates: evaluation.failedHardGates,
+        error: `Cannot seal BLOCKED change ${report.issueKey} (${evaluation.score}/100). Close failed hard gates (${evaluation.failedHardGates.map((g) => g.code).join(", ")}) or provide a substantive Project Admin exception rationale: ${rationaleCheck.reason}`
+      };
+    }
+
+    const perm = await checkProjectAdminPermission(projectKey, forgeApi);
+    if (!perm.isAdmin) {
+      return {
+        ok: false,
+        blocked: true,
+        forbidden: true,
+        issueKey: report.issueKey,
+        verdict: evaluation.verdict,
+        score: evaluation.score,
+        failedHardGates: evaluation.failedHardGates,
+        error: `Access denied: only Jira Project Administrators (ADMINISTER_PROJECTS on ${projectKey}) may record a NON_COMPLIANT_EXCEPTION override on a BLOCKED change.`
+      };
+    }
+
+    const isSelfOverride = Boolean(
+      attestedBy &&
+      (attestedBy === report.issueContext?.authorId || attestedBy === report.issueContext?.assigneeId)
+    );
+    storedRationale = isSelfOverride
+      ? `[ADMIN SELF-OVERRIDE] ${rationaleCheck.clean}`
+      : `[ADMIN EXCEPTION] ${rationaleCheck.clean}`;
   }
 
   const finalVerdict = evaluation.verdict === "BLOCKED" ? "NON_COMPLIANT_EXCEPTION" : evaluation.verdict;
@@ -136,17 +197,19 @@ export async function sealIssueAttestation(
       verdict: finalVerdict,
       evidenceHash,
       attestedBy: await fetchCurrentUserLabel(attestedBy, forgeApi),
-      rationale: cleanRationale || `Verified ${evaluation.score}/100 under ${evaluation.policyPack}`
+      rationale: storedRationale
     },
-    sqlClient
+    sqlClient,
+    secretStore
   );
 
-  const ledger = await getProjectLedger(projectKey, sqlClient);
+  const ledger = await getProjectLedger(projectKey, sqlClient, secretStore);
 
   return {
     ok: true,
     issueKey: report.issueKey,
     projectKey,
+    deduplicated: Boolean(record.deduplicated),
     attestation: record,
     chainIntegrity: ledger.chainIntegrity
   };
@@ -172,8 +235,16 @@ export async function publishAuditDossierForIssue(
     driftStatus: report.drift
   });
 
+  const preferredSpaceKey = spaceKey || report.projectSettings?.confluenceSpaceKey || null;
   const published = await publishConfluenceDossier(
-    { issueKey: report.issueKey, title, htmlBody, spaceKey },
+    {
+      issueKey: report.issueKey,
+      projectKey: report.projectKey,
+      projectName: report.projectName,
+      title,
+      htmlBody,
+      spaceKey: preferredSpaceKey
+    },
     forgeApi
   );
 
@@ -192,21 +263,27 @@ export async function publishAuditDossierForIssue(
 
 export async function evaluateProjectReadiness(
   projectKey,
-  { policyPack = null, limit = 12, cloudId = null, forgeApi = undefined, sqlClient = null } = {}
+  { policyPack = null, limit = 12, cloudId = null, forgeApi = undefined, sqlClient = null, secretStore = null } = {}
 ) {
   const cleanProj = String(projectKey || "").trim().toUpperCase();
-  const activePolicy = policyPack
-    ? resolvePolicyPack(policyPack)
-    : await getProjectPolicy(cleanProj, sqlClient).catch(() => resolvePolicyPack(null));
+  const settings = await getProjectPolicySettings(cleanProj, sqlClient).catch(() => ({
+    policy: resolvePolicyPack(null),
+    confluenceSpaceKey: null,
+    allowAdminException: false
+  }));
+  const activePolicy = policyPack ? resolvePolicyPack(policyPack) : settings.policy;
 
-  const [issueKeys, ledger] = await Promise.all([
+  const [issueSearch, ledger, spaces] = await Promise.all([
     fetchProjectIssueKeys(cleanProj, limit, forgeApi),
-    getProjectLedger(cleanProj, sqlClient).catch(() => ({
+    getProjectLedger(cleanProj, sqlClient, secretStore).catch(() => ({
       projectKey: cleanProj,
       records: [],
-      chainIntegrity: { valid: true, checkedCount: 0, reason: "EMPTY_LEDGER" }
-    }))
+      chainIntegrity: { valid: true, checkedCount: 0, pqcVerifiedCount: 0, reason: "EMPTY_LEDGER" }
+    })),
+    listConfluenceSpaces(forgeApi).catch(() => [])
   ]);
+
+  const issueKeys = issueSearch.keys || [];
 
   const audits = await Promise.all(
     issueKeys.map(async (k) => {
@@ -235,21 +312,21 @@ export async function evaluateProjectReadiness(
     })
   );
 
-  // Tag older attestations for the same issue as superseded so auditors see active vs historical seals cleanly
+  // Tag older attestations for the same issue as superseded using contiguous seq_num
   const latestByIssue = new Map();
   for (const r of ledger.records) {
-    latestByIssue.set(r.issue_key, r.id);
+    latestByIssue.set(r.issue_key, r.seq_num ?? r.id);
   }
   const annotatedRecords = [...ledger.records]
     .reverse()
-    .slice(0, 12)
+    .slice(0, 15)
     .map((r) => ({
       ...r,
-      superseded: latestByIssue.get(r.issue_key) !== r.id
+      superseded: latestByIssue.get(r.issue_key) !== (r.seq_num ?? r.id)
     }));
 
-  const activeExceptions = Array.from(latestByIssue.values()).filter((id) => {
-    const rec = ledger.records.find((r) => r.id === id);
+  const activeExceptions = Array.from(latestByIssue.entries()).filter(([k, seq]) => {
+    const rec = ledger.records.find((r) => r.issue_key === k && (r.seq_num ?? r.id) === seq);
     return rec && (rec.verdict === "NON_COMPLIANT_EXCEPTION" || rec.verdict === "WAIVER_SEALED");
   }).length;
 
@@ -267,23 +344,49 @@ export async function evaluateProjectReadiness(
     projectKey: cleanProj,
     policyPack: activePolicy.id,
     policyName: activePolicy.name,
+    minApprovalScore: activePolicy.minApprovalScore,
     industry: activePolicy.industry,
+    confluenceSpaceKey: settings.confluenceSpaceKey,
+    allowAdminException: settings.allowAdminException,
+    hasMoreIssues: Boolean(issueSearch.hasMore),
+    totalProjectIssues: issueSearch.totalCount,
     counts,
     chainIntegrity: ledger.chainIntegrity,
     issues: audits,
     recentAttestations: annotatedRecords,
+    availableSpaces: spaces,
     availablePolicies: Object.values(POLICY_PACKS).map((p) => ({ id: p.id, name: p.name, industry: p.industry }))
   };
 }
 
-export async function updateProjectPolicySetting(projectKey, policyPackId, actor = "project-admin", sqlClient = null) {
-  return setProjectPolicy(projectKey, policyPackId, actor, sqlClient);
+export async function updateProjectPolicySetting(
+  projectKey,
+  policyPackId,
+  actor = "project-admin",
+  sqlClient = null,
+  { forgeApi = undefined, confluenceSpaceKey = undefined, allowAdminException = undefined } = {}
+) {
+  const perm = await checkProjectAdminPermission(projectKey, forgeApi);
+  if (!perm.isAdmin) {
+    return {
+      ok: false,
+      forbidden: true,
+      error: `Access denied: only Jira Project Administrators (ADMINISTER_PROJECTS on ${projectKey}) may change project compliance policy or Confluence space settings.`
+    };
+  }
+
+  const saved = await setProjectPolicy(projectKey, policyPackId, actor, sqlClient, {
+    confluenceSpaceKey,
+    allowAdminException
+  });
+  return { ok: true, saved };
 }
 
 /**
  * Jira Workflow Validator (`jira:workflowValidator`): physically blocks Jira transitions
- * (e.g. -> Done / Ready for Release) unless the issue holds an intact, non-drifted
- * quantum-safe ML-DSA-65 attestation in Forge SQL.
+ * (e.g. -> Done / Ready for Release) once attached in Project Settings -> Workflows,
+ * unless the issue holds an intact, non-drifted, compliant NIST FIPS 204 ML-DSA-65 attestation in Forge SQL.
+ * Rejects NON_COMPLIANT_EXCEPTION by default unless the project explicitly enables allowAdminException.
  */
 export async function validateReleaseTransition(
   issueKey,
@@ -316,10 +419,18 @@ export async function validateReleaseTransition(
         errorMessage: `CLEARANCE Gate BLOCKED transition on ${cleanKey}: unsealed change (${ev.verdict}, ${ev.score}/100).${gaps} Seal a quantum-safe ML-DSA-65 attestation in Clearance Readiness Gate first.`
       };
     }
+    const sealedVerdict = report.latestAttestation.verdict;
+    const isException = sealedVerdict === "NON_COMPLIANT_EXCEPTION" || sealedVerdict === "WAIVER_SEALED";
+    if (isException && !report.projectSettings?.allowAdminException) {
+      return {
+        result: false,
+        errorMessage: `CLEARANCE Gate BLOCKED transition on ${cleanKey}: sealed record #${report.latestAttestation.seq_num ?? report.latestAttestation.id} is a NON_COMPLIANT_EXCEPTION. Resolve failed hard gates for a compliant APPROVED seal (or enable admin exception releases in project policy).`
+      };
+    }
     return {
       result: true,
       sealHash: report.latestAttestation.seal_hash,
-      verdict: report.latestAttestation.verdict
+      verdict: sealedVerdict
     };
   } catch (err) {
     return {
@@ -337,7 +448,6 @@ export async function handlePostSealDriftEvent(
   if (!latest) {
     return { checked: true, sealed: false, driftDetected: false };
   }
-  const changeContext = await fetchChangeContext(issueKey, cloudId, forgeApi, { useApp: true });
   const report = await evaluateIssueWithLedger(issueKey, {
     policyPack: latest.policy_pack,
     cloudId,
@@ -361,8 +471,8 @@ export async function handlePostSealDriftEvent(
           issueKey: report.issueKey,
           sealedEvidenceHash: report.drift.sealedEvidenceHash,
           currentEvidenceHash: report.drift.currentEvidenceHash,
-          existingLabels: changeContext.issue.labels || [],
-          existingComments: changeContext.issue.comments || []
+          existingLabels: report.issueContext?.labels || [],
+          existingComments: report.issueContext?.comments || []
         },
         forgeApi
       )

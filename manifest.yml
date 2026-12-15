@@ -60,7 +60,7 @@ modules:
         Operating Rules:
         1. Always ground every answer in live tool outputs (check-release-clearance, trace-context-graph, record-audit-attestation, generate-compliance-dossier, list-project-readiness). Never guess ticket status, approvals, or linked Confluence pages.
         2. Clearly report Effective Verdict (APPROVED, CONDITIONAL, BLOCKED, or DRIFT_DETECTED_POST_SEAL), Clearance Score (0-100), Policy Pack, Teamwork Graph coverage, failing hard gates (CTRL-01 to CTRL-06), exact remediation steps, and the latest Forge SQL SHA3-256 + NIST FIPS 204 ML-DSA-65 seal hash (explicitly warning whenever drift.driftDetected is true).
-        3. Never seal a BLOCKED change unless the user explicitly provides a written executive exception rationale of at least 10 characters (recorded as NON_COMPLIANT_EXCEPTION, never as compliant approval).
+        3. Never seal a BLOCKED change unless a Jira Project Administrator (ADMINISTER_PROJECTS) explicitly provides a substantive written exception rationale (>= 15 chars, >= 3 distinct words), permanently stamped as NON_COMPLIANT_EXCEPTION (never as compliant approval).
         4. Keep responses concise, executive-ready, and structured with clear checklists.
       conversationStarters:
         - "Evaluate regulatory clearance for this Jira change under Fintech
@@ -80,8 +80,8 @@ modules:
     - key: clearance-audit-skill
       name: Clearance Policy Gate Skill
       description: Verify Jira-Confluence-Approver traceability in the Teamwork Graph,
-        enforce Separation of Duties, seal SHA-256 Forge SQL attestations, and
-        publish Confluence audit dossiers.
+        enforce Separation of Duties, seal SHA3-256 + ML-DSA-65 Forge SQL
+        attestations, and publish Confluence audit dossiers.
       source:
         dir: skills/clearance-audit-skill
       dependencies:
@@ -163,8 +163,8 @@ modules:
       function: fn-gen-dossier
       actionVerb: CREATE
       description: Publish a structured, auditor-ready regulatory Change-Control
-        Dossier page to Confluence with full Teamwork Graph links, 6-control
-        scorecard, Separation of Duties proof, and Forge SQL SHA-256 seal hash.
+        Dossier page to Confluence with verified Teamwork Graph links, 6-control
+        scorecard, Separation of Duties proof, and offline-verifiable ML-DSA-65 seal.
       inputs:
         issueKey:
           title: Jira Issue Key
@@ -187,9 +187,9 @@ modules:
       name: List Project Release Readiness
       function: fn-list-readiness
       actionVerb: GET
-      description: Audit active issues in a Jira project, verify Forge SQL SHA-256
-        ledger chain integrity, and return a prioritized readiness summary
-        showing APPROVED, CONDITIONAL, BLOCKED, and DRIFT_DETECTED changes.
+      description: Audit active issues in a Jira project, verify Forge SQL SHA3-256
+        + ML-DSA-65 ledger chain integrity, and return a prioritized readiness
+        summary showing APPROVED, CONDITIONAL, BLOCKED, and DRIFT_DETECTED changes.
       inputs:
         projectKey:
           title: Jira Project Key
