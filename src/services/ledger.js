@@ -3,6 +3,7 @@ import {
   PQC_ALGORITHM,
   computeChainSealHash,
   generatePqSigningKeypair,
+  sha3Hex,
   signSealWithMlDsa65,
   verifyLedgerChain
 } from "../core/crypto.js";
@@ -39,6 +40,16 @@ CREATE TABLE IF NOT EXISTS clearance_attestations_v2 (
 );
 `;
 
+export const DDL_SITE_KEYS = `
+CREATE TABLE IF NOT EXISTS clearance_site_keys (
+  key_id VARCHAR(32) PRIMARY KEY,
+  pqc_algorithm VARCHAR(64) NOT NULL,
+  pqc_public_key TEXT NOT NULL,
+  key_fingerprint CHAR(64) NOT NULL,
+  created_at VARCHAR(40) NOT NULL
+);
+`;
+
 export const DDL_PROJECT_POLICIES = `
 CREATE TABLE IF NOT EXISTS clearance_project_policies_v2 (
   project_key VARCHAR(32) PRIMARY KEY,
@@ -61,8 +72,12 @@ CREATE TABLE IF NOT EXISTS clearance_drift_events (
 );
 `;
 
+const SITE_KEY_ID = "site-primary-v1";
+const SK_KEY = "clearance_mldsa65_secret_v1";
+const PK_KEY = "clearance_mldsa65_public_v1";
+
 let schemaInitialized = false;
-let fallbackProcessKeypair = null;
+let localTestKeypair = null;
 
 async function getForgeSql() {
   const mod = await import("@forge/sql");
@@ -76,51 +91,126 @@ function isDuplicateKeyError(err) {
   return (
     code === "ER_DUP_ENTRY" ||
     code === "1062" ||
-    /duplicate entry|unique constraint|uq_clearance_proj/i.test(msg)
+    /duplicate entry|unique constraint|uq_clearance_proj|primary/i.test(msg)
   );
 }
 
+function isForgeProductionRuntime() {
+  return Boolean(globalThis.__forge_fetch__ || process.env.FORGE_APP_ID);
+}
+
+async function resolveSecretStore(secretStore) {
+  if (secretStore) return secretStore;
+  const apiMod = await import("@forge/api");
+  const storage = apiMod?.storage || apiMod?.default?.storage;
+  if (!storage || typeof storage.getSecret !== "function") {
+    return null;
+  }
+  return storage;
+}
+
 /**
- * Loads or generates a per-installation NIST FIPS 204 ML-DSA-65 signing keypair.
- * Private key is persisted inside Atlassian Forge's encrypted secret storage (`storage.setSecret`)
- * so it never leaves Atlassian and is never written to SQL or logs.
+ * Loads or atomically initializes the site's pinned NIST FIPS 204 ML-DSA-65 signing keypair.
+ * - Secret key lives ONLY in Forge encrypted secret storage (`storage.setSecret`).
+ * - Authoritative public key is atomically anchored in `clearance_site_keys` (`PRIMARY KEY`)
+ *   so two concurrent first-ever seals NEVER split-brain into two keys!
+ * - In Forge runtime, NEVER silently falls back to an ephemeral in-memory key if storage fails;
+ *   throws `PQC_KEYSTORE_UNAVAILABLE` instead!
  */
-export async function getOrCreateSitePqKeypair(secretStore = null) {
-  const SK_KEY = "clearance_mldsa65_secret_v1";
-  const PK_KEY = "clearance_mldsa65_public_v1";
+export async function getOrCreateSitePqKeypair(secretStore = null, sqlClient = null) {
+  const store = await resolveSecretStore(secretStore).catch(() => null);
 
-  if (secretStore) {
-    let secretKeyB64 = await secretStore.getSecret(SK_KEY);
-    let publicKeyB64 = await secretStore.get(PK_KEY);
-    if (!secretKeyB64 || !publicKeyB64) {
-      const kp = generatePqSigningKeypair();
-      await secretStore.setSecret(SK_KEY, kp.secretKeyB64);
-      await secretStore.set(PK_KEY, kp.publicKeyB64);
-      secretKeyB64 = kp.secretKeyB64;
-      publicKeyB64 = kp.publicKeyB64;
+  // Outside Forge runtime (pure local Node unit tests without a secretStore mock)
+  if (!store || (!secretStore && !isForgeProductionRuntime())) {
+    if (!secretStore && isForgeProductionRuntime()) {
+      throw new Error("PQC_KEYSTORE_UNAVAILABLE: Forge encrypted secret storage is unavailable.");
     }
-    return { algorithm: PQC_ALGORITHM, secretKeyB64, publicKeyB64 };
+    if (!localTestKeypair) {
+      localTestKeypair = generatePqSigningKeypair();
+    }
+    return {
+      algorithm: PQC_ALGORITHM,
+      secretKeyB64: localTestKeypair.secretKeyB64,
+      publicKeyB64: localTestKeypair.publicKeyB64,
+      keyFingerprint: sha3Hex(localTestKeypair.publicKeyB64)
+    };
   }
 
+  let secretKeyB64;
+  let publicKeyB64;
   try {
-    const apiMod = await import("@forge/api");
-    const storage = apiMod?.storage || apiMod?.default?.storage;
-    let secretKeyB64 = await storage.getSecret(SK_KEY);
-    let publicKeyB64 = await storage.get(PK_KEY);
-    if (!secretKeyB64 || !publicKeyB64) {
-      const kp = generatePqSigningKeypair();
-      await storage.setSecret(SK_KEY, kp.secretKeyB64);
-      await storage.set(PK_KEY, kp.publicKeyB64);
-      secretKeyB64 = kp.secretKeyB64;
-      publicKeyB64 = kp.publicKeyB64;
-    }
-    return { algorithm: PQC_ALGORITHM, secretKeyB64, publicKeyB64 };
-  } catch {
-    if (!fallbackProcessKeypair) {
-      fallbackProcessKeypair = generatePqSigningKeypair();
-    }
-    return fallbackProcessKeypair;
+    secretKeyB64 = await store.getSecret(SK_KEY);
+    publicKeyB64 = await store.get(PK_KEY);
+  } catch (err) {
+    throw new Error(`PQC_KEYSTORE_UNAVAILABLE: Unable to read Forge secret storage (${err?.message || "storage error"}).`);
   }
+
+  if (secretKeyB64 && publicKeyB64) {
+    return {
+      algorithm: PQC_ALGORITHM,
+      secretKeyB64,
+      publicKeyB64,
+      keyFingerprint: sha3Hex(publicKeyB64)
+    };
+  }
+
+  // Generate candidate keypair and anchor atomically in Forge SQL PRIMARY KEY table to prevent concurrent split-brain
+  const candidate = generatePqSigningKeypair();
+  const fingerprint = sha3Hex(candidate.publicKeyB64);
+
+  if (sqlClient || isForgeProductionRuntime()) {
+    await ensureSchema(sqlClient);
+    const client = sqlClient || (await getForgeSql()).sql;
+    try {
+      await store.setSecret(SK_KEY, candidate.secretKeyB64);
+      await store.set(PK_KEY, candidate.publicKeyB64);
+      await client
+        .prepare(
+          `INSERT INTO clearance_site_keys (key_id, pqc_algorithm, pqc_public_key, key_fingerprint, created_at)
+           VALUES (?, ?, ?, ?, ?)`
+        )
+        .bindParams(SITE_KEY_ID, PQC_ALGORITHM, candidate.publicKeyB64, fingerprint, new Date().toISOString())
+        .execute();
+      return {
+        algorithm: PQC_ALGORITHM,
+        secretKeyB64: candidate.secretKeyB64,
+        publicKeyB64: candidate.publicKeyB64,
+        keyFingerprint: fingerprint
+      };
+    } catch (err) {
+      if (isDuplicateKeyError(err)) {
+        // Another concurrent worker anchored the site key first — load the authoritative anchored keypair!
+        const [anchoredRes, existingSk, existingPk] = await Promise.all([
+          client
+            .prepare("SELECT pqc_public_key, key_fingerprint FROM clearance_site_keys WHERE key_id = ? LIMIT 1")
+            .bindParams(SITE_KEY_ID)
+            .execute(),
+          store.getSecret(SK_KEY),
+          store.get(PK_KEY)
+        ]);
+        const anchoredPub = anchoredRes?.rows?.[0]?.pqc_public_key || existingPk;
+        if (!existingSk || !anchoredPub) {
+          throw new Error("PQC_KEYSTORE_CONFLICT: Anchored site key exists but secret key could not be loaded.");
+        }
+        return {
+          algorithm: PQC_ALGORITHM,
+          secretKeyB64: existingSk,
+          publicKeyB64: anchoredPub,
+          keyFingerprint: sha3Hex(anchoredPub)
+        };
+      }
+      throw new Error(`PQC_KEYSTORE_UNAVAILABLE: Failed to persist ML-DSA-65 keypair (${err?.message || "unknown"}).`);
+    }
+  }
+
+  await store.setSecret(SK_KEY, candidate.secretKeyB64);
+  await store.set(PK_KEY, candidate.publicKeyB64);
+  return {
+    algorithm: PQC_ALGORITHM,
+    secretKeyB64: candidate.secretKeyB64,
+    publicKeyB64: candidate.publicKeyB64,
+    keyFingerprint: fingerprint
+  };
 }
 
 export async function ensureSchema(sqlClient = null) {
@@ -133,6 +223,7 @@ export async function ensureSchema(sqlClient = null) {
     return client.prepare(ddl).execute();
   };
   await runDdl(DDL_ATTESTATIONS);
+  await runDdl(DDL_SITE_KEYS);
   await runDdl(DDL_PROJECT_POLICIES);
   await runDdl(DDL_DRIFT_EVENTS);
   if (!sqlClient) schemaInitialized = true;
@@ -255,14 +346,15 @@ export async function getProjectLedger(projectKey, sqlClient = null, secretStore
       )
       .bindParams(cleanKey)
       .execute(),
-    getOrCreateSitePqKeypair(secretStore).catch(() => null)
+    getOrCreateSitePqKeypair(secretStore, client)
   ]);
   const rows = res?.rows || [];
   return {
     projectKey: cleanKey,
     records: rows,
-    sitePublicKeyB64: kp?.publicKeyB64 || null,
-    chainIntegrity: verifyLedgerChain(rows, { expectedPublicKeyB64: kp?.publicKeyB64 || null })
+    sitePublicKeyB64: kp.publicKeyB64,
+    siteKeyFingerprint: kp.keyFingerprint,
+    chainIntegrity: verifyLedgerChain(rows, { expectedPublicKeyB64: kp.publicKeyB64 })
   };
 }
 
@@ -293,7 +385,7 @@ export async function appendAttestation(
 
   await ensureSchema(sqlClient);
   const client = sqlClient || (await getForgeSql()).sql;
-  const kp = await getOrCreateSitePqKeypair(secretStore);
+  const kp = await getOrCreateSitePqKeypair(secretStore, client);
   const cleanRationale = String(rationale || "Verified via Clearance Readiness Gate").slice(0, 500);
   const cleanActor = String(attestedBy || "unknown-actor").slice(0, 128);
 
@@ -314,7 +406,6 @@ export async function appendAttestation(
 
     const head = headRes?.rows?.[0] || null;
 
-    // Idempotent double/triple-click guard: if head already sealed this exact state, return it cleanly!
     if (
       head &&
       head.issue_key === cleanIssue &&
@@ -401,7 +492,6 @@ export async function appendAttestation(
       };
     } catch (err) {
       if (isDuplicateKeyError(err) && attempt < MAX_ATTEMPTS) {
-        // Concurrent request won the race on (project_key, seq_num/prev_hash) — loop to deduplicate or re-chain cleanly!
         continue;
       }
       throw err;

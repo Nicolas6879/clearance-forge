@@ -109,6 +109,9 @@ export function resolvePolicyPack(packId) {
 
 const APPROVAL_SIGNAL_RE = /\b(approved|lgtm|sign[- ]?off|signed off|clearance granted|peer reviewed|qa passed|verified for release|aprobado|visto bueno)\b/i;
 const REJECTION_SIGNAL_RE = /\b(reject(?:ed|s|ing)?|not approved|unapproved|disapproved|denied|deny|do not (?:ship|merge|release|approve)|changes requested|block(?:ed|ing)? release|rechazad[oa]|rechazo|no aprobado)\b/i;
+const CONDITIONAL_OR_FAILURE_RE = /\b(not yet|not ready|hold off|needs? work|wait until|still broken|tests? (?:are |is )?fail(?:ing|ed)|ci (?:is )?(?:red|fail(?:ing|ed))|pending (?:qa|review|security|tests?|sign[- ]?off|approval)|cannot approve|can['’]?t approve|todav[ií]a no|a[uú]n no|pruebas? fallando)\b/i;
+const QUESTION_CLAUSE_RE = /\?\s*$|^(?:is|was|has|have|are|were|can|could|should|would|did|does|do|will|anybody|anyone|alguien)\b/i;
+const BENIGN_CLEAR_PHRASE_RE = /\b(no\s+(?:open\s+)?(?:blockers?|issues?|concerns?|objections?|problems?|regressions?|errors?|defects?)|zero\s+(?:open\s+)?(?:blockers?|issues?|errors?|regressions?)|without\s+(?:any\s+)?(?:issues?|errors?|blockers?)|sin\s+(?:bloqueadores?|problemas?|errores?))\b/gi;
 const ROLLBACK_SIGNAL_RE = /\b(rollback|roll[- ]?back|revert plan|revert\s+\w+|backout|back[- ]?out|fallback plan|feature flag off|reversi[oó]n|plan de contingencia|restore snapshot|reflash)\b/i;
 const TEST_SIGNAL_RE = /\b(test(?:s|ed|ing)?\s+(?:pass(?:ed|ing)?|green|verified|complete[d]?)|qa (?:verified|passed)|uat (?:signed|passed|verified)|ci green|regression pass(?:ed)?|unit tests? pass(?:ed)?|integration tests? pass(?:ed)?|iq\/oq\/pq|validation (?:protocol|passed)|pruebas aprobadas)\b/i;
 const RISK_SIGNAL_RE = /\b(risk(?: level| score| assessment| tier)?|impact analysis|blast radius|low risk|medium risk|high risk|critical risk|phi|pii|pci (?:scope|impact)|hipaa impact|an[aá]lisis de riesgo)\b/i;
@@ -190,20 +193,51 @@ export function evaluateSignalEvidence(text, signalRe, negatedOverrideRe = null,
 
 /**
  * Classifies a single Jira review comment as "APPROVED", "REJECTED", or "NEUTRAL"
- * using strict negation-aware clause inspection.
+ * using cross-clause negation awareness, question rejection, and benign-phrase normalization
+ * (e.g. "Approved, no blockers" -> APPROVED; "Is this approved? Not yet." -> NEUTRAL;
+ * "LGTM but tests are failing" -> REJECTED; "NOT approved. I reject..." -> REJECTED).
  */
 export function classifyReviewComment(commentText) {
-  const text = String(commentText || "").trim();
-  if (!text) return "NEUTRAL";
-  if (REJECTION_SIGNAL_RE.test(text)) return "REJECTED";
+  const raw = String(commentText || "").trim();
+  if (!raw) return "NEUTRAL";
 
-  const clauses = splitClauses(text);
-  for (const clause of clauses) {
+  // Normalize benign confirmation idioms ("no blockers", "zero issues") before negation scanning
+  const normalized = raw.replace(BENIGN_CLEAR_PHRASE_RE, " clear ");
+
+  // 1. Explicit rejection anywhere in the comment immediately yields REJECTED
+  if (REJECTION_SIGNAL_RE.test(normalized)) return "REJECTED";
+
+  // 2. Check for cross-clause qualifiers/failures ("LGTM but tests are failing", "Is this approved? Not yet.")
+  const hasConditionalOrFailure = CONDITIONAL_OR_FAILURE_RE.test(normalized);
+
+  // Split preserving trailing '?' so questions ("Is this approved?") are never misread as approvals
+  const rawClauses = normalized
+    .split(/[\r\n!;]+|(?<=[.?])\s+|\b(?:but|however|although|except)\b/i)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+
+  let sawAffirmativeApproval = false;
+  let sawNegatedApproval = false;
+
+  for (const clause of rawClauses) {
     if (!APPROVAL_SIGNAL_RE.test(clause)) continue;
-    if (CLAUSE_NEGATION_RE.test(clause)) return "REJECTED";
-    return "APPROVED";
+    if (QUESTION_CLAUSE_RE.test(clause)) {
+      // A question asking whether something is approved is NEVER an approval
+      continue;
+    }
+    if (CLAUSE_NEGATION_RE.test(clause)) {
+      sawNegatedApproval = true;
+      continue;
+    }
+    sawAffirmativeApproval = true;
   }
-  return "NEUTRAL";
+
+  if (sawNegatedApproval) return "REJECTED";
+  if (hasConditionalOrFailure) {
+    // e.g. "LGTM but tests are failing" -> REJECTED; "Is this approved? Not yet." -> NEUTRAL
+    return sawAffirmativeApproval ? "REJECTED" : "NEUTRAL";
+  }
+  return sawAffirmativeApproval ? "APPROVED" : "NEUTRAL";
 }
 
 function isDoneStatus(statusName = "", statusCategory = "") {

@@ -40,16 +40,30 @@ export async function evaluateIssueWithLedger(
 
   const evaluation = evaluateClearance(changeContext, resolvedPack.id);
   const evidenceHash = computeEvidenceHash(changeContext, evaluation);
-  const latestAttestation = await getLatestAttestation(changeContext.issue.key, sqlClient).catch(() => null);
-  const drift = detectPostSealDrift(evidenceHash, latestAttestation);
 
-  const effectiveVerdict = drift.driftDetected ? "DRIFT_DETECTED_POST_SEAL" : evaluation.verdict;
+  let latestAttestation = null;
+  let ledgerError = null;
+  try {
+    latestAttestation = await getLatestAttestation(changeContext.issue.key, sqlClient);
+  } catch (err) {
+    ledgerError = String(err?.message || "Forge SQL ledger unreadable");
+  }
+
+  const drift = ledgerError
+    ? { sealed: false, driftDetected: false, status: "LEDGER_UNAVAILABLE", error: ledgerError }
+    : detectPostSealDrift(evidenceHash, latestAttestation);
+
+  const effectiveVerdict = ledgerError
+    ? "LEDGER_UNAVAILABLE"
+    : (drift.driftDetected ? "DRIFT_DETECTED_POST_SEAL" : evaluation.verdict);
 
   return {
     ok: true,
     issueKey: changeContext.issue.key,
     projectKey,
     projectName: changeContext.issue.projectName || "",
+    ledgerUnavailable: Boolean(ledgerError),
+    ledgerError,
     projectSettings: {
       policyPack: settings.policy.id,
       confluenceSpaceKey: settings.confluenceSpaceKey,
@@ -115,16 +129,21 @@ export async function traceIssueGraph(
     projectKey: ctx.issue.projectKey,
     graphSource: ctx.graph.source,
     twgQueryStatus: ctx.graph.twgQueryStatus,
+    twgQueryType: ctx.graph.twgQueryType || null,
     twgErrorMessage: ctx.graph.twgErrorMessage || null,
     counts: {
       nodes: nodes.length,
       edges: edges.length,
       confluencePages: ctx.graph.confluencePages.length,
       unverifiedPages: (ctx.graph.unverifiedPages || []).length,
+      twgSuggestedPages: (ctx.graph.twgSuggestedPages || []).length,
+      twgTeams: (ctx.graph.twgTeams || []).length,
       linkedIssues: ctx.graph.linkedIssues.length
     },
     nodes,
     edges,
+    twgSuggestedPages: ctx.graph.twgSuggestedPages || [],
+    twgTeams: ctx.graph.twgTeams || [],
     unverifiedPages: ctx.graph.unverifiedPages || []
   };
 }
@@ -351,6 +370,7 @@ export async function evaluateProjectReadiness(
     hasMoreIssues: Boolean(issueSearch.hasMore),
     totalProjectIssues: issueSearch.totalCount,
     counts,
+    siteKeyFingerprint: ledger.siteKeyFingerprint || null,
     chainIntegrity: ledger.chainIntegrity,
     issues: audits,
     recentAttestations: annotatedRecords,
@@ -404,6 +424,12 @@ export async function validateReleaseTransition(
       useApp: true
     });
     const ev = report.evaluation;
+    if (report.ledgerUnavailable) {
+      return {
+        result: false,
+        errorMessage: `CLEARANCE Gate FAIL-CLOSED on ${cleanKey}: Forge SQL ledger unavailable (${report.ledgerError}). Transition blocked until audit ledger is reachable.`
+      };
+    }
     if (report.drift.driftDetected) {
       return {
         result: false,

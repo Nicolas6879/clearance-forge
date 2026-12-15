@@ -46,6 +46,7 @@ modules:
       function: drift-trigger-fn
       events:
         - avi:jira:updated:issue
+        - avi:jira:commented:issue
 
   rovo:agent:
     - key: clearance-auditor-agent

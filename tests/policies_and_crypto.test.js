@@ -19,6 +19,7 @@ import {
   validateExceptionRationale
 } from "../src/core/policies.js";
 import { selectBestConfluenceSpace } from "../src/services/teamworkGraph.js";
+import { verifyOfflineAttestationRecord } from "../harness/verify-seal.mjs";
 
 function makeCompliantChange(overrides = {}) {
   return {
@@ -97,9 +98,14 @@ test("evaluateClearance: fully compliant Fintech PCI/SOC2 change scores 100 and 
   assert.equal(ev.independentApprovers[0].displayName, "Bob Security Officer");
 });
 
-test("security/P0: negation-aware policy engine rejects 'NOT approved / I reject', 'NO rollback plan', and 'Tests did NOT pass'", () => {
+test("security/P0: negation-aware policy engine rejects 'NOT approved / I reject', 'NO rollback plan', 'Tests did NOT pass', AND cross-clause bypasses", () => {
   assert.equal(classifyReviewComment("NOT approved. I reject this change."), "REJECTED");
   assert.equal(classifyReviewComment("Do not ship — changes requested."), "REJECTED");
+  assert.equal(classifyReviewComment("Is this approved? Not yet."), "NEUTRAL");
+  assert.equal(classifyReviewComment("LGTM but tests are failing"), "REJECTED");
+  assert.equal(classifyReviewComment("Approved pending security review"), "REJECTED");
+  assert.equal(classifyReviewComment("Approved, no blockers"), "APPROVED");
+  assert.equal(classifyReviewComment("LGTM, zero issues found — approved for production."), "APPROVED");
   assert.equal(classifyReviewComment("Approved for production release."), "APPROVED");
 
   const adversarialCtx = makeCompliantChange({
@@ -389,7 +395,24 @@ test("dossier: embeds FULL offline-verifiable ML-DSA-65 key & signature and esca
   assert.equal(buildDossierTitle("FIN-42", "FINTECH_PCI_SOC2"), "[CLEARANCE Audit Dossier] FIN-42 — FINTECH_PCI_SOC2");
   assert.ok(!html.includes("<script>"), "Must escape raw script tags in Confluence XHTML");
   assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
-  assert.ok(html.includes(`--seal ${seal} --sig ${sig.signatureB64} --pub ${kp.publicKeyB64}`), "Must include full runnable offline verify command");
+  const cmdMatch = html.match(/--record-b64\s+([A-Za-z0-9+/=]+)\s+--pinned-fp\s+([0-9a-f]{64})/);
+  assert.ok(cmdMatch, "Must include full --record-b64 and --pinned-fp offline verify command");
+  const decoded = JSON.parse(Buffer.from(cmdMatch[1], "base64").toString("utf8"));
+  // Recompute real seal hash for decoded bundle and verify full offline recomputation + pinned FP
+  const realSeal = computeChainSealHash(decoded);
+  const realSig = signSealWithMlDsa65(realSeal, kp.secretKeyB64);
+  const verified = verifyOfflineAttestationRecord(
+    { ...decoded, sealHash: realSeal, pqcSignature: realSig.signatureB64 },
+    { pinnedFp: cmdMatch[2] }
+  );
+  assert.equal(verified.valid, true);
+  // Tampering any field in decoded record MUST fail offline verification!
+  const tampered = verifyOfflineAttestationRecord(
+    { ...decoded, score: 12, sealHash: realSeal, pqcSignature: realSig.signatureB64 },
+    { pinnedFp: cmdMatch[2] }
+  );
+  assert.equal(tampered.valid, false);
+  assert.equal(tampered.hashMatches, false);
   assert.equal(verifyMlDsa65Signature(seal, sig.signatureB64, kp.publicKeyB64), true);
 });
 

@@ -271,6 +271,12 @@ function IssueClearancePanel({ issueKey }) {
           </SectionMessage>
         )}
 
+        {data?.ledgerUnavailable && (
+          <SectionMessage title="Forge SQL Audit Ledger Unavailable (Fail-Closed)" appearance="error">
+            <Text>{`Could not read attestation ledger (${data.ledgerError || "SQL error"}). Drift status cannot be assumed unsealed until the ledger responds.`}</Text>
+          </SectionMessage>
+        )}
+
         {drift?.driftDetected && (
           <SectionMessage title="Post-Seal Evidence Drift Detected" appearance="warning">
             <Text>
@@ -310,6 +316,11 @@ function IssueClearancePanel({ issueKey }) {
                 ? ` · Last Sealed: #${data.latestAttestation.seq_num ?? data.latestAttestation.id} ${data.latestAttestation.verdict} (${data.latestAttestation.seal_hash?.slice(0, 12)}…)`
                 : " · Status: Unsealed"}
             </Text>
+            {data?.graph?.twgSuggestedPages?.length > 0 && (
+              <Text>
+                {`Teamwork Graph recently viewed Confluence pages (candidates to link): ${data.graph.twgSuggestedPages.slice(0, 3).map((p) => p.title).join(", ")}`}
+              </Text>
+            )}
           </SectionMessage>
         )}
 
@@ -519,6 +530,9 @@ function ProjectCommandCenter({ projectKey }) {
           <Text>
             {`${sampleScopeLabel} · Active Policy: ${data?.policyName} (Threshold >= ${minScore}) · Approved: ${data?.counts?.approved || 0} · Conditional: ${data?.counts?.conditional || 0} · Blocked: ${data?.counts?.blocked || 0} · Post-Seal Drift: ${data?.counts?.driftDetected || 0}`}
           </Text>
+          {data?.siteKeyFingerprint && (
+            <Text>{`Pinned ML-DSA-65 Site Public Key Fingerprint (SHA3-256): ${data.siteKeyFingerprint}`}</Text>
+          )}
         </SectionMessage>
 
         {((data?.counts?.driftDetected || 0) > 0 || (data?.counts?.activeExceptions || 0) > 0) && (

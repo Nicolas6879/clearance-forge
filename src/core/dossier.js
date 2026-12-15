@@ -1,3 +1,5 @@
+import { sha3Hex } from "./crypto.js";
+
 function escXml(str) {
   return String(str ?? "")
     .replace(/&/g, "&amp;")
@@ -16,7 +18,8 @@ function formatSourceLabel(src) {
 /**
  * Generates an auditor-ready, clean-layout Confluence Storage Format (XHTML) Change-Control Dossier
  * containing full Teamwork Graph traceability, 6-control compliance scorecard,
- * Separation of Duties proof, and complete offline-verifiable NIST FIPS 204 ML-DSA-65 cryptographic material.
+ * Separation of Duties proof, and complete offline-verifiable canonical attestation bundle
+ * (full fields + SHA3-256 + NIST FIPS 204 ML-DSA-65 public key, key fingerprint, and signature).
  */
 export function buildConfluenceDossierHtml({
   evaluation,
@@ -63,8 +66,31 @@ export function buildConfluenceDossierHtml({
   const fullSeal = attestation?.seal_hash || "";
   const fullSig = attestation?.pqc_signature || "";
   const fullPub = attestation?.pqc_public_key || "";
-  const offlineVerifyCmd = fullSeal && fullSig && fullPub
-    ? `node harness/verify-seal.mjs --seal ${fullSeal} --sig ${fullSig} --pub ${fullPub}`
+  const pubFingerprint = fullPub ? sha3Hex(fullPub) : "";
+
+  const canonicalRecordBundle = attestation && fullSeal && fullSig && fullPub
+    ? Buffer.from(
+        JSON.stringify({
+          issueKey: attestation.issue_key || evaluation?.issueKey || "",
+          projectKey: attestation.project_key || String(evaluation?.issueKey || "").split("-")[0],
+          policyPack: attestation.policy_pack || evaluation?.policyPack || "",
+          score: Number(attestation.score ?? evaluation?.score ?? 0),
+          verdict: attestation.verdict || "",
+          evidenceHash: attestation.evidence_hash || evidenceHash || "",
+          prevHash: attestation.prev_hash || "",
+          attestedBy: attestation.attested_by || "",
+          attestedAt: attestation.attested_at || "",
+          rationale: attestation.rationale || "",
+          sealHash: fullSeal,
+          pqcPublicKey: fullPub,
+          pqcSignature: fullSig
+        }),
+        "utf8"
+      ).toString("base64")
+    : "";
+
+  const offlineVerifyCmd = canonicalRecordBundle
+    ? `node harness/verify-seal.mjs --record-b64 ${canonicalRecordBundle} --pinned-fp ${pubFingerprint}`
     : "";
 
   const sealBlock = attestation
@@ -77,7 +103,8 @@ export function buildConfluenceDossierHtml({
           <tr><th><p>Evidence Hash (SHA3-256 · FIPS 202)</p></th><td><p><code>${escXml(attestation.evidence_hash || evidenceHash)}</code></p></td></tr>
           <tr><th><p>Chain Seal Hash (SHA3-256)</p></th><td><p><code>${escXml(fullSeal)}</code></p></td></tr>
           <tr><th><p>Previous Chain Hash</p></th><td><p><code>${escXml(attestation.prev_hash || "")}</code></p></td></tr>
-          <tr><th><p>Post-Quantum Digital Signature</p></th><td><p><strong>${escXml(attestation.pqc_algorithm || "ML-DSA-65 (NIST FIPS 204)")}</strong> · <code>${escXml(String(fullSig).slice(0, 56))}…</code> (3,309 bytes — full key &amp; signature below)</p></td></tr>
+          <tr><th><p>Site Key Fingerprint (SHA3-256)</p></th><td><p><code>${escXml(pubFingerprint)}</code></p></td></tr>
+          <tr><th><p>Post-Quantum Digital Signature</p></th><td><p><strong>${escXml(attestation.pqc_algorithm || "ML-DSA-65 (NIST FIPS 204)")}</strong> · <code>${escXml(String(fullSig).slice(0, 56))}…</code> (3,309 bytes — full offline verification bundle below)</p></td></tr>
           <tr><th><p>Attested By</p></th><td><p>${escXml(attestation.attested_by || "Unknown")}</p></td></tr>
           <tr><th><p>Attested At (UTC)</p></th><td><p>${escXml(attestation.attested_at || generatedAt)}</p></td></tr>
           <tr><th><p>Drift Check</p></th><td><p><strong>${escXml(driftStatus?.status || "SEAL_INTACT")}</strong></p></td></tr>
@@ -86,9 +113,9 @@ export function buildConfluenceDossierHtml({
       </table>
       ${offlineVerifyCmd ? `
       <ac:structured-macro ac:name="expand">
-        <ac:parameter ac:name="title">Offline Zero-Trust Verification Material (Full ML-DSA-65 Public Key, Signature &amp; CLI Command)</ac:parameter>
+        <ac:parameter ac:name="title">Offline Zero-Trust Verification Bundle (Recomputes SHA3-256 From Raw Fields + Verifies ML-DSA-65 &amp; Pinned Key FP)</ac:parameter>
         <ac:rich-text-body>
-          <p>Run this exact command locally (zero trust in CLEARANCE or Atlassian required) to cryptographically verify this NIST FIPS 204 ML-DSA-65 seal:</p>
+          <p>Run this command locally (zero trust in CLEARANCE or Atlassian required). It recomputes the canonical SHA3-256 seal hash from raw fields, verifies the NIST FIPS 204 ML-DSA-65 signature, and pins the site public key fingerprint (<code>${escXml(pubFingerprint.slice(0, 16))}…</code>):</p>
           <ac:structured-macro ac:name="code">
             <ac:parameter ac:name="language">bash</ac:parameter>
             <ac:plain-text-body><![CDATA[${offlineVerifyCmd}]]></ac:plain-text-body>

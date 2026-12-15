@@ -10,7 +10,7 @@ import {
   updateProjectPolicySetting,
   validateReleaseTransition
 } from "../src/services/orchestrator.js";
-import { appendAttestation, getProjectLedger } from "../src/services/ledger.js";
+import { appendAttestation, getOrCreateSitePqKeypair, getProjectLedger } from "../src/services/ledger.js";
 
 /**
  * Deterministic in-memory Forge SQL mock enforcing:
@@ -19,6 +19,7 @@ import { appendAttestation, getProjectLedger } from "../src/services/ledger.js";
  */
 function createMockSql() {
   const attestations = [];
+  const siteKeys = new Map();
   const policies = new Map();
   const driftEvents = [];
   let nextAttId = 1;
@@ -26,7 +27,7 @@ function createMockSql() {
   let ddlCalls = 0;
 
   return {
-    _state: { attestations, policies, driftEvents, get ddlCalls() { return ddlCalls; } },
+    _state: { attestations, siteKeys, policies, driftEvents, get ddlCalls() { return ddlCalls; } },
     async executeDDL(query) {
       const q = query.replace(/\s+/g, " ").trim().toUpperCase();
       if (!q.startsWith("CREATE TABLE")) {
@@ -48,6 +49,20 @@ function createMockSql() {
             throw new Error("SQL_POLICY_VIOLATION: DDL must use sql.executeDDL(), not sql.prepare()");
           }
 
+          if (q.includes("FROM CLEARANCE_SITE_KEYS WHERE KEY_ID = ?")) {
+            const k = siteKeys.get(params[0]);
+            return { rows: k ? [k] : [] };
+          }
+          if (q.startsWith("INSERT INTO CLEARANCE_SITE_KEYS")) {
+            const [key_id, pqc_algorithm, pqc_public_key, key_fingerprint, created_at] = params;
+            if (siteKeys.has(key_id)) {
+              const err = new Error(`Duplicate entry '${key_id}' for key 'PRIMARY'`);
+              err.code = "ER_DUP_ENTRY";
+              throw err;
+            }
+            siteKeys.set(key_id, { key_id, pqc_algorithm, pqc_public_key, key_fingerprint, created_at });
+            return { rows: [] };
+          }
           if (q.includes("FROM CLEARANCE_PROJECT_POLICIES_V2 WHERE PROJECT_KEY = ?")) {
             const p = policies.get(params[0]);
             return { rows: p ? [p] : [] };
@@ -161,7 +176,7 @@ function createMockForgeApi(
   };
 
   const makeClient = (isApp) => ({
-    async requestGraph(_query, vars = {}) {
+    async requestTeamworkGraph(query, vars = {}) {
       if (isApp) throw new Error("asApp cannot call Teamwork Graph");
       if (!twgEnabled) return { ok: false, status: 503 };
       if (twgGraphqlError) {
@@ -171,37 +186,45 @@ function createMockForgeApi(
           async json() {
             return {
               data: null,
-              errors: [{ message: "Field 'issueHasConfluencePage' not enabled on sandbox tenant" }]
+              errors: [{ message: "Field 'atlassianUserRecentlyViewed' not enabled on sandbox tenant" }]
             };
           }
         };
       }
-      const isFin10 = String(vars?.ari || "").endsWith("/10010");
+      if (String(query || "").includes("atlassianUserRecentlyViewed")) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              data: {
+                atlassianUserRecentlyViewed: {
+                  edges: [
+                    {
+                      node: {
+                        __typename: "ConfluencePage",
+                        id: "ari:cloud:confluence:cloud-1:page/501",
+                        title: "PCI-DSS Vault Architecture Spec"
+                      }
+                    },
+                    {
+                      node: {
+                        __typename: "ConfluencePage",
+                        id: "ari:cloud:confluence:cloud-1:page/888",
+                        title: "Unlinked Draft Runbook"
+                      }
+                    }
+                  ]
+                }
+              }
+            };
+          }
+        };
+      }
       return {
         ok: true,
         status: 200,
-        async json() {
-          return {
-            data: {
-              graphStore: {
-                issueHasConfluencePage: {
-                  edges: isFin10
-                    ? [
-                        {
-                          node: {
-                            id: "ari:cloud:confluence:cloud-1:page/501",
-                            title: "PCI-DSS Vault Architecture Spec",
-                            links: { webUi: "https://site.atlassian.net/wiki/spaces/FIN/pages/501" }
-                          }
-                        }
-                      ]
-                    : []
-                },
-                issueIsRelatedToIssue: { edges: [] }
-              }
-            }
-          };
-        }
+        async json() { return { data: { atlassianTeams: { edges: [] } } }; }
       };
     },
     async requestJira(routeVal, opts = {}) {
@@ -647,4 +670,45 @@ test("orchestrator: traceIssueGraph degrades gracefully when Teamwork Graph is u
   assert.equal(trace.twgQueryStatus, "twg_http_503");
   assert.equal(trace.counts.confluencePages, 1);
   assert.ok(trace.edges.some((e) => e.relation === "DOCUMENTED_BY_SPEC"));
+});
+
+test("security/P1: getOrCreateSitePqKeypair never falls back to ephemeral key when secret store throws, and anchors public key in SQL", async () => {
+  const sql = createMockSql();
+  const brokenStore = {
+    async getSecret() { throw new Error("Forge secret storage outage"); },
+    async get() { throw new Error("Forge secret storage outage"); }
+  };
+  await assert.rejects(
+    () => getOrCreateSitePqKeypair(brokenStore, sql),
+    /PQC_KEYSTORE_UNAVAILABLE/
+  );
+
+  const mem = new Map();
+  const workingStore = {
+    async getSecret(k) { return mem.get(k) || null; },
+    async setSecret(k, v) { mem.set(k, v); },
+    async get(k) { return mem.get(k) || null; },
+    async set(k, v) { mem.set(k, v); }
+  };
+  const kp1 = await getOrCreateSitePqKeypair(workingStore, sql);
+  const kp2 = await getOrCreateSitePqKeypair(workingStore, sql);
+  assert.equal(kp1.publicKeyB64, kp2.publicKeyB64);
+  assert.equal(sql._state.siteKeys.size, 1);
+});
+
+test("security/P1: validateReleaseTransition fails CLOSED when Forge SQL ledger is unavailable (never hides drift as Unsealed)", async () => {
+  const db = makeIssuesFixture();
+  const forgeApi = createMockForgeApi(db, { twgEnabled: false });
+  const brokenSql = {
+    async executeDDL() { return { rows: [] }; },
+    prepare() {
+      return {
+        bindParams() { return this; },
+        async execute() { throw new Error("Forge SQL timeout"); }
+      };
+    }
+  };
+  const gate = await validateReleaseTransition("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: brokenSql });
+  assert.equal(gate.result, false);
+  assert.match(gate.errorMessage, /FAIL-CLOSED/i);
 });
