@@ -55,7 +55,8 @@ let fallbackProcessKeypair = null;
 
 async function getForgeSql() {
   const mod = await import("@forge/sql");
-  return mod;
+  const sqlObj = mod?.sql || mod?.default?.sql || mod?.default;
+  return { sql: sqlObj };
 }
 
 /**
@@ -81,7 +82,8 @@ export async function getOrCreateSitePqKeypair(secretStore = null) {
   }
 
   try {
-    const { storage } = await import("@forge/api");
+    const apiMod = await import("@forge/api");
+    const storage = apiMod?.storage || apiMod?.default?.storage;
     let secretKeyB64 = await storage.getSecret(SK_KEY);
     let publicKeyB64 = await storage.get(PK_KEY);
     if (!secretKeyB64 || !publicKeyB64) {

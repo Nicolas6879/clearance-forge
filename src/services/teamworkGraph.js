@@ -14,8 +14,11 @@ async function resolveClientAndRoute(forgeApiOverride) {
     return { client, route: rawRoute };
   }
   const mod = await getForgeApiMod();
-  const apiDefault = mod.default || mod;
-  return { client: apiDefault.asUser(), route: mod.route };
+  const apiRoot = typeof mod?.asUser === "function"
+    ? mod
+    : (typeof mod?.default?.asUser === "function" ? mod.default : mod?.default?.default);
+  const routeFn = typeof mod?.route === "function" ? mod.route : mod?.default?.route;
+  return { client: apiRoot.asUser(), route: routeFn };
 }
 
 const CONFLUENCE_URL_RE = /\/wiki\/(?:spaces\/[^/]+\/pages\/(\d+)|pages\/viewpage\.action\?pageId=(\d+))/i;

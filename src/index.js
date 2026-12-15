@@ -1,4 +1,4 @@
-import Resolver from "@forge/resolver";
+import ResolverPkg from "@forge/resolver";
 import {
   evaluateIssueWithLedger,
   evaluateProjectReadiness,
@@ -8,6 +8,10 @@ import {
   traceIssueGraph,
   updateProjectPolicySetting
 } from "./services/orchestrator.js";
+
+const Resolver = typeof ResolverPkg === "function"
+  ? ResolverPkg
+  : (typeof ResolverPkg?.default === "function" ? ResolverPkg.default : ResolverPkg?.default?.default);
 
 function extractActionInputs(event) {
   return event?.payload || event?.context?.extension?.inputs || event?.inputs || event || {};

@@ -42,17 +42,22 @@ function IssueClearancePanel({ issueKey }) {
   const loadAudit = useCallback(async (packOverride = null) => {
     setLoading(true);
     setBanner(null);
-    const res = await invoke("getIssueClearance", {
-      issueKey,
-      policyPack: packOverride || policyPack
-    });
-    if (res?.ok) {
-      setData(res);
-      setPolicyPack(res.evaluation.policyPack);
-    } else {
-      setBanner({ type: "error", title: "Audit failed", body: res?.error || "Unable to evaluate issue." });
+    try {
+      const res = await invoke("getIssueClearance", {
+        issueKey,
+        policyPack: packOverride || policyPack
+      });
+      if (res?.ok) {
+        setData(res);
+        setPolicyPack(res.evaluation.policyPack);
+      } else {
+        setBanner({ type: "error", title: "Audit failed", body: res?.error || "Unable to evaluate issue." });
+      }
+    } catch (err) {
+      setBanner({ type: "error", title: "Audit Invocation Error", body: err?.message || "Unexpected Forge error. Click Re-Scan Graph to retry." });
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   }, [issueKey, policyPack]);
 
   useEffect(() => {
@@ -68,37 +73,47 @@ function IssueClearancePanel({ issueKey }) {
   const handleSeal = async () => {
     setBusy(true);
     setBanner(null);
-    const res = await invoke("sealAttestation", { issueKey, policyPack, rationale });
-    if (res?.ok) {
-      setBanner({
-        type: "success",
-        title: "Quantum-Safe Seal Recorded in Forge SQL (SHA3-256 + ML-DSA-65)",
-        body: `Chain seal ${res.attestation.seal_hash.slice(0, 16)}… signed with NIST FIPS 204 ML-DSA-65 (${res.chainIntegrity.pqcVerifiedCount}/${res.chainIntegrity.checkedCount} PQC-verified records).`
-      });
-      setRationale("");
-      await loadAudit(policyPack);
-    } else {
-      setBanner({ type: "warning", title: "Release Gate Blocked Sealing", body: res?.error || "Hard gate failure." });
+    try {
+      const res = await invoke("sealAttestation", { issueKey, policyPack, rationale });
+      if (res?.ok) {
+        setBanner({
+          type: "success",
+          title: "Quantum-Safe Seal Recorded in Forge SQL (SHA3-256 + ML-DSA-65)",
+          body: `Chain seal ${res.attestation.seal_hash.slice(0, 16)}… signed with NIST FIPS 204 ML-DSA-65 (${res.chainIntegrity.pqcVerifiedCount}/${res.chainIntegrity.checkedCount} PQC-verified records).`
+        });
+        setRationale("");
+        await loadAudit(policyPack);
+      } else {
+        setBanner({ type: "warning", title: "Release Gate Blocked Sealing", body: res?.error || "Hard gate failure." });
+      }
+    } catch (err) {
+      setBanner({ type: "error", title: "Sealing Failed", body: err?.message || "Forge SQL invocation error." });
+    } finally {
+      setBusy(false);
     }
-    setBusy(false);
   };
 
   const handlePublishDossier = async () => {
     setBusy(true);
     setBanner(null);
-    const res = await invoke("publishDossier", { issueKey, policyPack });
-    if (res?.ok) {
-      setBanner({
-        type: "success",
-        title: "Confluence Audit Dossier Published",
-        body: `Created "${res.dossier.title}" in space ${res.dossier.spaceKey} and linked back to ${issueKey}.`,
-        url: res.dossier.url
-      });
-      await loadAudit(policyPack);
-    } else {
-      setBanner({ type: "error", title: "Dossier Publish Failed", body: res?.error || "Could not create Confluence page." });
+    try {
+      const res = await invoke("publishDossier", { issueKey, policyPack });
+      if (res?.ok) {
+        setBanner({
+          type: "success",
+          title: "Confluence Audit Dossier Published",
+          body: `Created "${res.dossier.title}" in space ${res.dossier.spaceKey} and linked back to ${issueKey}.`,
+          url: res.dossier.url
+        });
+        await loadAudit(policyPack);
+      } else {
+        setBanner({ type: "error", title: "Dossier Publish Failed", body: res?.error || "Could not create Confluence page." });
+      }
+    } catch (err) {
+      setBanner({ type: "error", title: "Dossier Invocation Error", body: err?.message || "Confluence API error." });
+    } finally {
+      setBusy(false);
     }
-    setBusy(false);
   };
 
   if (loading && !data) {
@@ -241,13 +256,19 @@ function ProjectCommandCenter({ projectKey }) {
 
   const loadProject = useCallback(async (packOverride = null) => {
     setLoading(true);
-    const res = await invoke("getProjectReadiness", {
-      projectKey,
-      policyPack: packOverride
-    });
-    if (res?.ok) setData(res);
-    else setNotice({ type: "error", title: "Dashboard error", body: res?.error || "Failed to load project readiness." });
-    setLoading(false);
+    setNotice(null);
+    try {
+      const res = await invoke("getProjectReadiness", {
+        projectKey,
+        policyPack: packOverride
+      });
+      if (res?.ok) setData(res);
+      else setNotice({ type: "error", title: "Dashboard error", body: res?.error || "Failed to load project readiness." });
+    } catch (err) {
+      setNotice({ type: "error", title: "Dashboard Invocation Error", body: err?.message || "Unexpected Forge error. Click Refresh Project Audit." });
+    } finally {
+      setLoading(false);
+    }
   }, [projectKey]);
 
   useEffect(() => {
@@ -258,12 +279,19 @@ function ProjectCommandCenter({ projectKey }) {
     const nextPack = opt?.value;
     if (!nextPack) return;
     setSaving(true);
-    const res = await invoke("saveProjectPolicy", { projectKey, policyPack: nextPack });
-    if (res?.ok) {
-      setNotice({ type: "success", title: "Project Policy Saved in Forge SQL", body: `Active policy for ${projectKey}: ${res.saved.policyName}` });
-      await loadProject(nextPack);
+    try {
+      const res = await invoke("saveProjectPolicy", { projectKey, policyPack: nextPack });
+      if (res?.ok) {
+        setNotice({ type: "success", title: "Project Policy Saved in Forge SQL", body: `Active policy for ${projectKey}: ${res.saved.policyName}` });
+        await loadProject(nextPack);
+      } else {
+        setNotice({ type: "error", title: "Save Policy Failed", body: res?.error || "Unable to save policy." });
+      }
+    } catch (err) {
+      setNotice({ type: "error", title: "Save Policy Error", body: err?.message || "Forge SQL error." });
+    } finally {
+      setSaving(false);
     }
-    setSaving(false);
   };
 
   if (loading && !data) {

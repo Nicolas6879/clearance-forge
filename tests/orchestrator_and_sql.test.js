@@ -329,6 +329,17 @@ test("orchestrator: full end-to-end seal -> ledger chain -> post-seal drift dete
   assert.equal(tamperedLedger.chainIntegrity.valid, false);
 });
 
+test("entrypoint: src/index.js boots cleanly without ESM/CJS Resolver constructor error and exports all handlers", async () => {
+  const mod = await import("../src/index.js");
+  assert.equal(typeof mod.resolverHandler, "function");
+  assert.equal(typeof mod.driftTriggerHandler, "function");
+  assert.equal(typeof mod.checkReleaseClearanceAction, "function");
+  assert.equal(typeof mod.traceContextGraphAction, "function");
+  assert.equal(typeof mod.recordAuditAttestationAction, "function");
+  assert.equal(typeof mod.generateComplianceDossierAction, "function");
+  assert.equal(typeof mod.listProjectReadinessAction, "function");
+});
+
 test("orchestrator: traceIssueGraph degrades gracefully when Teamwork Graph is unavailable and fuses Jira Remote Links", async () => {
   const db = makeIssuesFixture();
   db["FIN-10"].remoteLinks = [
