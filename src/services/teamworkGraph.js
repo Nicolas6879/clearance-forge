@@ -279,6 +279,26 @@ export async function fetchChangeContext(issueKey, cloudId = null, forgeApi = nu
 }
 
 /**
+ * Resolves a human-readable attester label "Display Name [accountId]" so dossiers and ledgers
+ * show who signed, not just an opaque ID. Falls back to the raw accountId on any failure.
+ */
+export async function fetchCurrentUserLabel(accountId, forgeApi = null) {
+  const id = String(accountId || "unknown-actor");
+  try {
+    const { client, route } = await resolveClientAndRoute(forgeApi);
+    const res = await client.requestJira(route`/rest/api/3/myself`, {
+      headers: { Accept: "application/json" }
+    });
+    if (!res?.ok) return id;
+    const me = await res.json();
+    const name = String(me?.displayName || "").trim();
+    return name ? `${name} [${id}]`.slice(0, 128) : id;
+  } catch {
+    return id;
+  }
+}
+
+/**
  * Fetches recent active issues in a Jira project for the Clearance Command Center dashboard.
  */
 export async function fetchProjectIssueKeys(projectKey, limit = 15, forgeApi = null) {

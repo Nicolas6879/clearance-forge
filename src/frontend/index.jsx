@@ -27,7 +27,7 @@ const POLICY_OPTIONS = [
 
 function verdictAppearance(verdict) {
   if (verdict === "APPROVED" || verdict === "SEAL_INTACT") return "success";
-  if (verdict === "CONDITIONAL") return "moved";
+  if (verdict === "CONDITIONAL" || verdict === "NON_COMPLIANT_EXCEPTION") return "moved";
   return "removed";
 }
 
@@ -52,9 +52,12 @@ function SealActionBar({ issueKey, policyPack, verdict, onSealed, onPublished })
         rationale: rationaleRef.current
       });
       if (res?.ok) {
+        const isException = res.attestation.verdict === "NON_COMPLIANT_EXCEPTION";
         setActionBanner({
-          type: "success",
-          title: `Quantum-Safe Seal Recorded in Forge SQL (${res.attestation.verdict})`,
+          type: isException ? "warning" : "success",
+          title: isException
+            ? "NON-COMPLIANT EXCEPTION Sealed in Forge SQL — this change did NOT pass its hard gates"
+            : `Quantum-Safe Seal Recorded in Forge SQL (${res.attestation.verdict})`,
           body: `SHA3-256 seal ${res.attestation.seal_hash.slice(0, 16)}… signed with NIST FIPS 204 ML-DSA-65 (${res.chainIntegrity.pqcVerifiedCount}/${res.chainIntegrity.checkedCount} PQC-verified records).`
         });
         rationaleRef.current = "";

@@ -115,6 +115,28 @@ export function computeEvidenceHash(changeContext, evaluation) {
 }
 
 /**
+ * Legacy (v2.x) evidence fingerprint, kept ONLY so seals created before the canonical ADF
+ * serialization shipped do not raise false Post-Seal Drift alarms. It cannot see description edits.
+ */
+export function computeLegacyEvidenceHash(changeContext, evaluation) {
+  const issue = changeContext?.issue || {};
+  const graph = changeContext?.graph || {};
+  return sha3Hex({
+    issueKey: issue.key || "",
+    summary: String(issue.summary || "").trim(),
+    status: String(issue.status || "").trim(),
+    descriptionHash: sha3Hex(String(issue.descriptionText || issue.description || "")),
+    policyPack: evaluation?.policyPack || "",
+    score: evaluation?.score ?? 0,
+    verdict: evaluation?.verdict || "",
+    controls: (evaluation?.controls || []).map((c) => ({ id: c.id, passed: Boolean(c.passed) })),
+    approvers: (evaluation?.independentApprovers || []).map((a) => a.accountId).sort(),
+    confluencePages: (graph.confluencePages || []).map((p) => `${p.id || ""}:${p.title || ""}`).sort(),
+    openBlockers: (evaluation?.openBlockers || []).map((b) => `${b.key}:${b.status}`).sort()
+  });
+}
+
+/**
  * Computes a tamper-evident SHA3-256 hash-chained record seal linking the current
  * attestation to the previous record's sealHash in Forge SQL.
  */
@@ -240,12 +262,17 @@ export function verifyLedgerChain(records = []) {
 /**
  * Detects whether a Jira issue has drifted after its latest SHA3-256 + ML-DSA-65 seal.
  */
-export function detectPostSealDrift(currentEvidenceHash, latestAttestation) {
+export function detectPostSealDrift(currentEvidenceHash, latestAttestation, legacyEvidenceHashes = []) {
   if (!latestAttestation) {
     return { sealed: false, driftDetected: false, status: "UNSEALED" };
   }
   const sealedEvidenceHash = latestAttestation.evidence_hash ?? latestAttestation.evidenceHash;
-  const drifted = Boolean(sealedEvidenceHash && currentEvidenceHash && sealedEvidenceHash !== currentEvidenceHash);
+  const matchesLegacy = (legacyEvidenceHashes || []).includes(sealedEvidenceHash);
+  const drifted = Boolean(
+    sealedEvidenceHash && currentEvidenceHash &&
+    sealedEvidenceHash !== currentEvidenceHash &&
+    !matchesLegacy
+  );
   return {
     sealed: true,
     driftDetected: drifted,

@@ -1,4 +1,4 @@
-import { computeEvidenceHash, detectPostSealDrift } from "../core/crypto.js";
+import { computeEvidenceHash, computeLegacyEvidenceHash, detectPostSealDrift } from "../core/crypto.js";
 import { buildConfluenceDossierHtml, buildDossierTitle } from "../core/dossier.js";
 import { POLICY_PACKS, evaluateClearance, resolvePolicyPack } from "../core/policies.js";
 import {
@@ -12,6 +12,7 @@ import {
 } from "./ledger.js";
 import {
   fetchChangeContext,
+  fetchCurrentUserLabel,
   fetchProjectIssueKeys,
   publishConfluenceDossier
 } from "./teamworkGraph.js";
@@ -29,7 +30,9 @@ export async function evaluateIssueWithLedger(
   const evaluation = evaluateClearance(changeContext, resolvedPack.id);
   const evidenceHash = computeEvidenceHash(changeContext, evaluation);
   const latestAttestation = await getLatestAttestation(changeContext.issue.key, sqlClient).catch(() => null);
-  const drift = detectPostSealDrift(evidenceHash, latestAttestation);
+  const drift = detectPostSealDrift(evidenceHash, latestAttestation, [
+    computeLegacyEvidenceHash(changeContext, evaluation)
+  ]);
 
   const effectiveVerdict = drift.driftDetected ? "DRIFT_DETECTED_POST_SEAL" : evaluation.verdict;
 
@@ -131,7 +134,7 @@ export async function sealIssueAttestation(
       score: evaluation.score,
       verdict: finalVerdict,
       evidenceHash,
-      attestedBy,
+      attestedBy: await fetchCurrentUserLabel(attestedBy, forgeApi),
       rationale: cleanRationale || `Verified ${evaluation.score}/100 under ${evaluation.policyPack}`
     },
     sqlClient

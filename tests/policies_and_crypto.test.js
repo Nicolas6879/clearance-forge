@@ -6,6 +6,7 @@ import {
   canonicalStringify,
   computeChainSealHash,
   computeEvidenceHash,
+  computeLegacyEvidenceHash,
   detectPostSealDrift,
   generatePqSigningKeypair,
   signSealWithMlDsa65,
@@ -277,6 +278,27 @@ test("crypto: NIST FIPS 204 ML-DSA-65 keygen, sign, verify, and 1-bit signature 
   const badSigChain = verifyLedgerChain([forgedRow]);
   assert.equal(badSigChain.valid, false);
   assert.match(badSigChain.reason, /PQC_SIGNATURE_INVALID/);
+});
+
+test("regression: seals created with the legacy v2.x hash do NOT raise false Post-Seal Drift, but real edits after a canonical seal still do", () => {
+  const ctx = makeCompliantChange();
+  const ev = evaluateClearance(ctx, "FINTECH_PCI_SOC2");
+  const legacy = computeLegacyEvidenceHash(ctx, ev);
+  const current = computeEvidenceHash(ctx, ev);
+  assert.notEqual(legacy, current);
+
+  const legacySeal = { evidence_hash: legacy, seal_hash: "c".repeat(64), verdict: "APPROVED" };
+  const untouched = detectPostSealDrift(current, legacySeal, [legacy]);
+  assert.equal(untouched.driftDetected, false);
+  assert.equal(untouched.status, "SEAL_INTACT");
+
+  // A canonical (v3) seal followed by a real ADF edit MUST still drift
+  const canonicalSeal = { evidence_hash: current, seal_hash: "d".repeat(64), verdict: "APPROVED" };
+  const edited = structuredClone(ctx);
+  edited.issue.description.content[0].content[0].text += " late edit";
+  const editedHash = computeEvidenceHash(edited, ev);
+  const drifted = detectPostSealDrift(editedHash, canonicalSeal, [computeLegacyEvidenceHash(edited, ev)]);
+  assert.equal(drifted.driftDetected, true);
 });
 
 test("crypto: detectPostSealDrift distinguishes SEAL_INTACT vs DRIFT_DETECTED_POST_SEAL", () => {
