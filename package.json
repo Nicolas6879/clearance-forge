@@ -8,7 +8,8 @@
     "test": "node --test tests/*.test.js",
     "harness:manifest": "node harness/verify-manifest.mjs",
     "harness:scenarios": "node harness/run-audit-scenarios.mjs",
-    "verify": "npm test && npm run harness:manifest && npm run harness:scenarios"
+    "harness:seal": "node harness/verify-seal.mjs --demo",
+    "verify": "npm test && npm run harness:manifest && npm run harness:scenarios && npm run harness:seal"
   },
   "dependencies": {
     "@forge/api": "^6.1.0",

@@ -18,6 +18,14 @@ export const POLICY_PACKS = {
       CTRL_05_TEST_EVIDENCE: 15,
       CTRL_06_RISK_CLASSIFICATION: 10
     },
+    clauses: {
+      CTRL_01_LINKED_SPEC: "PCI-DSS v4.0 §6.5.1 · SOC2 CC8.1",
+      CTRL_02_SEPARATION_OF_DUTIES: "PCI-DSS v4.0 §6.5.2 · SOC2 CC5.2",
+      CTRL_03_ZERO_OPEN_BLOCKERS: "SOC2 CC7.1 · CC8.1",
+      CTRL_04_ROLLBACK_PLAN: "PCI-DSS v4.0 §6.5.1 · SOC2 A1.2",
+      CTRL_05_TEST_EVIDENCE: "PCI-DSS v4.0 §6.5.3 · SOC2 CC8.1",
+      CTRL_06_RISK_CLASSIFICATION: "PCI-DSS v4.0 §12.3.1 · SOC2 CC3.2"
+    },
     hardGates: [
       "CTRL_01_LINKED_SPEC",
       "CTRL_02_SEPARATION_OF_DUTIES",
@@ -42,6 +50,14 @@ export const POLICY_PACKS = {
       CTRL_04_ROLLBACK_PLAN: 12,
       CTRL_05_TEST_EVIDENCE: 18,
       CTRL_06_RISK_CLASSIFICATION: 12
+    },
+    clauses: {
+      CTRL_01_LINKED_SPEC: "FDA 21 CFR §11.10(e) · HIPAA §164.312",
+      CTRL_02_SEPARATION_OF_DUTIES: "FDA 21 CFR §11.10(g) · §11.50",
+      CTRL_03_ZERO_OPEN_BLOCKERS: "FDA 21 CFR §820.30(i)",
+      CTRL_04_ROLLBACK_PLAN: "HIPAA §164.308(a)(7) Contingency",
+      CTRL_05_TEST_EVIDENCE: "FDA 21 CFR §11.10(a) IQ/OQ/PQ",
+      CTRL_06_RISK_CLASSIFICATION: "HIPAA §164.308(a)(1) Risk Analysis"
     },
     hardGates: [
       "CTRL_01_LINKED_SPEC",
@@ -68,6 +84,14 @@ export const POLICY_PACKS = {
       CTRL_04_ROLLBACK_PLAN: 16,
       CTRL_05_TEST_EVIDENCE: 12,
       CTRL_06_RISK_CLASSIFICATION: 8
+    },
+    clauses: {
+      CTRL_01_LINKED_SPEC: "ISO/IEC 27001:2022 A.8.32",
+      CTRL_02_SEPARATION_OF_DUTIES: "ISO/IEC 27001:2022 A.5.3",
+      CTRL_03_ZERO_OPEN_BLOCKERS: "ISO/IEC 27001:2022 A.8.8",
+      CTRL_04_ROLLBACK_PLAN: "ISO/IEC 27001:2022 A.8.32(c)",
+      CTRL_05_TEST_EVIDENCE: "ISO/IEC 27001:2022 A.8.29",
+      CTRL_06_RISK_CLASSIFICATION: "ISO/IEC 27001:2022 Clause 6.1.2"
     },
     hardGates: [
       "CTRL_02_SEPARATION_OF_DUTIES",
@@ -292,6 +316,10 @@ export function evaluateClearance(changeContext, policyPackId = DEFAULT_POLICY_P
   });
 
   const rawScore = Math.round(controls.reduce((sum, c) => sum + c.earned, 0));
+  // Attach exact regulatory clause citation to every control
+  for (const c of controls) {
+    c.clause = policy.clauses?.[c.id] || policy.id;
+  }
   const failedHardGates = controls.filter((c) => c.hardGate && !c.passed);
   const failedControls = controls.filter((c) => !c.passed);
 

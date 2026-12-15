@@ -23,3 +23,5 @@ jobs:
         run: npm run harness:manifest
       - name: Run regulated industry audit scenarios harness
         run: npm run harness:scenarios
+      - name: Run independent offline NIST FIPS 204 ML-DSA-65 verifier
+        run: npm run harness:seal

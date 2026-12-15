@@ -6,7 +6,8 @@ import {
   publishAuditDossierForIssue,
   sealIssueAttestation,
   traceIssueGraph,
-  updateProjectPolicySetting
+  updateProjectPolicySetting,
+  validateReleaseTransition
 } from "./services/orchestrator.js";
 
 const Resolver = typeof ResolverPkg === "function"
@@ -118,6 +119,17 @@ export async function driftTriggerHandler(event) {
     console.error("Post-seal drift check failed:", err);
     return { checked: false, error: err.message };
   }
+}
+
+// ============================================================================
+// 2b. Jira Workflow Transition Validator (jira:workflowValidator)
+// ============================================================================
+export async function workflowValidatorHandler({ issue, context }) {
+  const issueKey = issue?.key;
+  if (!issueKey) {
+    return { result: false, errorMessage: "CLEARANCE Release Gate: missing Jira issue key." };
+  }
+  return validateReleaseTransition(issueKey, { cloudId: context?.cloudId || null });
 }
 
 // ============================================================================

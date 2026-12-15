@@ -224,7 +224,7 @@ function IssueClearancePanel({ issueKey }) {
     key: c.id,
     cells: [
       { key: "code", content: <Strong>{c.code}</Strong> },
-      { key: "title", content: <Text>{c.title}{c.hardGate ? " (Hard Gate)" : ""}</Text> },
+      { key: "title", content: <Text>{`${c.title}${c.hardGate ? " (Hard Gate)" : ""}${c.clause ? ` · ${c.clause}` : ""}`}</Text> },
       {
         key: "status",
         content: <Lozenge appearance={c.passed ? "success" : "removed"}>{c.passed ? `PASS (${c.earned}/${c.weight})` : "FAIL"}</Lozenge>
@@ -423,7 +423,15 @@ function ProjectCommandCenter({ projectKey }) {
     cells: [
       { key: "id", content: <Text>#{a.id ?? "-"}</Text> },
       { key: "issue", content: <Strong>{a.issue_key}</Strong> },
-      { key: "verdict", content: <Lozenge appearance={verdictAppearance(a.verdict)}>{a.verdict}</Lozenge> },
+      {
+        key: "verdict",
+        content: (
+          <Inline space="space.050">
+            <Lozenge appearance={verdictAppearance(a.verdict)}>{a.verdict}</Lozenge>
+            {a.superseded && <Lozenge appearance="default">SUPERSEDED</Lozenge>}
+          </Inline>
+        )
+      },
       { key: "score", content: <Text>{a.score}/100</Text> },
       { key: "hash", content: <Text>{String(a.seal_hash || "").slice(0, 18)}… ({a.pqc_algorithm || "ML-DSA-65"})</Text> },
       { key: "at", content: <Text>{a.attested_at}</Text> }
@@ -456,9 +464,17 @@ function ProjectCommandCenter({ projectKey }) {
 
         <SectionMessage title={ledgerBannerTitle} appearance={ledgerBannerAppearance}>
           <Text>
-            Active Policy: <Strong>{data?.policyName}</Strong> · Approved: <Strong>{data?.counts?.approved || 0}</Strong> · Conditional: <Strong>{data?.counts?.conditional || 0}</Strong> · Blocked: <Strong>{data?.counts?.blocked || 0}</Strong> · Post-Seal Drift: <Strong>{data?.counts?.driftDetected || 0}</Strong>
+            {`Active Policy: ${data?.policyName} · Approved: ${data?.counts?.approved || 0} · Conditional: ${data?.counts?.conditional || 0} · Blocked: ${data?.counts?.blocked || 0} · Post-Seal Drift: ${data?.counts?.driftDetected || 0}`}
           </Text>
         </SectionMessage>
+
+        {((data?.counts?.driftDetected || 0) > 0 || (data?.counts?.activeExceptions || 0) > 0) && (
+          <SectionMessage title="Active Compliance Attention Required" appearance="warning">
+            <Text>
+              {`Open Post-Seal Drift: ${data?.counts?.driftDetected || 0} · Active Non-Compliant Exceptions: ${data?.counts?.activeExceptions || 0}. Jira Workflow Validator blocks release transitions until drifted changes are re-attested.`}
+            </Text>
+          </SectionMessage>
+        )}
 
         {notice && (
           <SectionMessage title={notice.title} appearance={notice.type}>

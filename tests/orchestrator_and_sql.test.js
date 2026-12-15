@@ -7,7 +7,8 @@ import {
   publishAuditDossierForIssue,
   sealIssueAttestation,
   traceIssueGraph,
-  updateProjectPolicySetting
+  updateProjectPolicySetting,
+  validateReleaseTransition
 } from "../src/services/orchestrator.js";
 import { getProjectLedger } from "../src/services/ledger.js";
 
@@ -110,6 +111,8 @@ function createMockSql() {
 function createMockForgeApi(issuesDb, { twgEnabled = true } = {}) {
   const remoteLinksCreated = [];
   const confluencePagesCreated = [];
+  const driftLabelsAdded = [];
+  const driftCommentsPosted = [];
 
   const client = {
     async requestGraph() {
@@ -144,6 +147,14 @@ function createMockForgeApi(issuesDb, { twgEnabled = true } = {}) {
       if (pathStr.includes("/remotelink") && opts.method === "POST") {
         remoteLinksCreated.push({ path: pathStr, body: JSON.parse(opts.body) });
         return { ok: true, status: 201, async json() { return { id: 999 }; } };
+      }
+      if (pathStr.includes("/comment") && opts.method === "POST") {
+        driftCommentsPosted.push({ path: pathStr, body: JSON.parse(opts.body) });
+        return { ok: true, status: 201, async json() { return { id: "cmt-drift" }; } };
+      }
+      if (opts.method === "PUT" && pathStr.includes("/rest/api/3/issue/")) {
+        driftLabelsAdded.push({ path: pathStr, body: JSON.parse(opts.body) });
+        return { ok: true, status: 204, async json() { return {}; } };
       }
       if (pathStr.includes("/remotelink")) {
         const key = pathStr.match(/\/issue\/([^/?]+)\/remotelink/)?.[1];
@@ -228,7 +239,8 @@ function createMockForgeApi(issuesDb, { twgEnabled = true } = {}) {
 
   return {
     asUser: () => client,
-    _created: { remoteLinksCreated, confluencePagesCreated }
+    asApp: () => client,
+    _created: { remoteLinksCreated, confluencePagesCreated, driftLabelsAdded, driftCommentsPosted }
   };
 }
 
@@ -352,11 +364,24 @@ test("orchestrator: full end-to-end seal -> ledger chain -> post-seal drift dete
   assert.equal(pub2.dossier.version, 2);
   assert.equal(forgeApi._created.remoteLinksCreated.length, 1); // no duplicate remote link created!
 
-  // 6. Mutate FIN-10 AFTER sealing -> trigger detects DRIFT_DETECTED_POST_SEAL & logs to Forge SQL!
+  // 6. Mutate FIN-10 AFTER sealing -> trigger detects DRIFT_DETECTED_POST_SEAL, logs to Forge SQL,
+  //    adds `clearance-drift-detected` label, AND posts forensic drift comment to Jira!
   db["FIN-10"].raw.fields.description = "Edited silently after approval without security review!";
   const driftRes = await handlePostSealDriftEvent("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
   assert.equal(driftRes.driftDetected, true);
   assert.equal(sql._state.driftEvents.length, 1);
+  assert.equal(driftRes.jiraActions.labelAdded, true);
+  assert.equal(driftRes.jiraActions.commentPosted, true);
+  assert.equal(forgeApi._created.driftLabelsAdded.length, 1);
+  assert.equal(forgeApi._created.driftCommentsPosted.length, 1);
+
+  // 6b. Jira Workflow Validator physically BLOCKS transition on drifted FIN-10, ALLOWS intact FIN-11, and BLOCKS unsealed issues!
+  const gateDrifted = await validateReleaseTransition("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
+  assert.equal(gateDrifted.result, false);
+  assert.match(gateDrifted.errorMessage, /Post-Seal Evidence Drift/i);
+
+  const gateIntact = await validateReleaseTransition("FIN-11", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
+  assert.equal(gateIntact.result, true);
 
   const postDriftAudit = await evaluateIssueWithLedger("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
   assert.equal(postDriftAudit.evaluation.effectiveVerdict, "DRIFT_DETECTED_POST_SEAL");
@@ -406,6 +431,7 @@ test("entrypoint: src/index.js boots cleanly without ESM/CJS Resolver constructo
   const mod = await import("../src/index.js");
   assert.equal(typeof mod.resolverHandler, "function");
   assert.equal(typeof mod.driftTriggerHandler, "function");
+  assert.equal(typeof mod.workflowValidatorHandler, "function");
   assert.equal(typeof mod.checkReleaseClearanceAction, "function");
   assert.equal(typeof mod.traceContextGraphAction, "function");
   assert.equal(typeof mod.recordAuditAttestationAction, "function");

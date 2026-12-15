@@ -18,6 +18,7 @@ const checks = [
   ["Has app.rovo metadata block (mandatory for rovo:skill & rovo:mcp)", /\brovo:\s*\n\s+tag:\s*clear\b/.test(manifest)],
   ["Has jira:issuePanel (render: native)", /jira:issuePanel:[\s\S]*?render:\s*native/.test(manifest)],
   ["Has jira:projectPage (render: native)", /jira:projectPage:[\s\S]*?render:\s*native/.test(manifest)],
+  ["Has jira:workflowValidator physical release transition gate", /jira:workflowValidator:[\s\S]*?clearance-release-gate/.test(manifest)],
   ["Has Forge SQL (sql: mysql) module", /\bsql:\s*\n\s*-\s*key:\s*main\s*\n\s*engine:\s*mysql/.test(manifest)],
   ["Has Post-Seal Drift Jira trigger (avi:jira:updated:issue)", /avi:jira:updated:issue/.test(manifest)],
   ["Has rovo:agent module (Best Agents Bonus)", /rovo:agent:[\s\S]*?key:\s*clearance-auditor-agent/.test(manifest)],

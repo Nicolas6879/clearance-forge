@@ -11,6 +11,7 @@ import {
   setProjectPolicy
 } from "./ledger.js";
 import {
+  applyDriftActionToJira,
   fetchChangeContext,
   fetchCurrentUserLabel,
   fetchProjectIssueKeys,
@@ -19,9 +20,9 @@ import {
 
 export async function evaluateIssueWithLedger(
   issueKey,
-  { policyPack = null, cloudId = null, forgeApi = undefined, sqlClient = null } = {}
+  { policyPack = null, cloudId = null, forgeApi = undefined, sqlClient = null, useApp = false } = {}
 ) {
-  const changeContext = await fetchChangeContext(issueKey, cloudId, forgeApi);
+  const changeContext = await fetchChangeContext(issueKey, cloudId, forgeApi, { useApp });
   const projectKey = changeContext.issue.projectKey;
   const resolvedPack = policyPack
     ? resolvePolicyPack(policyPack)
@@ -234,12 +235,31 @@ export async function evaluateProjectReadiness(
     })
   );
 
+  // Tag older attestations for the same issue as superseded so auditors see active vs historical seals cleanly
+  const latestByIssue = new Map();
+  for (const r of ledger.records) {
+    latestByIssue.set(r.issue_key, r.id);
+  }
+  const annotatedRecords = [...ledger.records]
+    .reverse()
+    .slice(0, 12)
+    .map((r) => ({
+      ...r,
+      superseded: latestByIssue.get(r.issue_key) !== r.id
+    }));
+
+  const activeExceptions = Array.from(latestByIssue.values()).filter((id) => {
+    const rec = ledger.records.find((r) => r.id === id);
+    return rec && (rec.verdict === "NON_COMPLIANT_EXCEPTION" || rec.verdict === "WAIVER_SEALED");
+  }).length;
+
   const counts = {
     total: audits.length,
     approved: audits.filter((a) => a.verdict === "APPROVED").length,
     conditional: audits.filter((a) => a.verdict === "CONDITIONAL").length,
     blocked: audits.filter((a) => a.verdict === "BLOCKED").length,
-    driftDetected: audits.filter((a) => a.verdict === "DRIFT_DETECTED_POST_SEAL").length
+    driftDetected: audits.filter((a) => a.verdict === "DRIFT_DETECTED_POST_SEAL").length,
+    activeExceptions
   };
 
   return {
@@ -251,13 +271,62 @@ export async function evaluateProjectReadiness(
     counts,
     chainIntegrity: ledger.chainIntegrity,
     issues: audits,
-    recentAttestations: [...ledger.records].reverse().slice(0, 10),
+    recentAttestations: annotatedRecords,
     availablePolicies: Object.values(POLICY_PACKS).map((p) => ({ id: p.id, name: p.name, industry: p.industry }))
   };
 }
 
 export async function updateProjectPolicySetting(projectKey, policyPackId, actor = "project-admin", sqlClient = null) {
   return setProjectPolicy(projectKey, policyPackId, actor, sqlClient);
+}
+
+/**
+ * Jira Workflow Validator (`jira:workflowValidator`): physically blocks Jira transitions
+ * (e.g. -> Done / Ready for Release) unless the issue holds an intact, non-drifted
+ * quantum-safe ML-DSA-65 attestation in Forge SQL.
+ */
+export async function validateReleaseTransition(
+  issueKey,
+  { cloudId = null, forgeApi = undefined, sqlClient = null } = {}
+) {
+  const cleanKey = String(issueKey || "").trim().toUpperCase();
+  if (!cleanKey) {
+    return { result: false, errorMessage: "CLEARANCE Release Gate: missing Jira issue key." };
+  }
+  try {
+    const report = await evaluateIssueWithLedger(cleanKey, {
+      cloudId,
+      forgeApi,
+      sqlClient,
+      useApp: true
+    });
+    const ev = report.evaluation;
+    if (report.drift.driftDetected) {
+      return {
+        result: false,
+        errorMessage: `CLEARANCE Gate BLOCKED transition on ${cleanKey}: Post-Seal Evidence Drift detected (${report.drift.sealedEvidenceHash?.slice(0, 10)} -> ${report.drift.currentEvidenceHash?.slice(0, 10)}). Re-verify controls and record a fresh ML-DSA-65 seal.`
+      };
+    }
+    if (!report.latestAttestation) {
+      const gaps = ev.failedHardGates.length
+        ? ` Failed hard gates: ${ev.failedHardGates.map((g) => g.code).join(", ")}.`
+        : "";
+      return {
+        result: false,
+        errorMessage: `CLEARANCE Gate BLOCKED transition on ${cleanKey}: unsealed change (${ev.verdict}, ${ev.score}/100).${gaps} Seal a quantum-safe ML-DSA-65 attestation in Clearance Readiness Gate first.`
+      };
+    }
+    return {
+      result: true,
+      sealHash: report.latestAttestation.seal_hash,
+      verdict: report.latestAttestation.verdict
+    };
+  } catch (err) {
+    return {
+      result: false,
+      errorMessage: `CLEARANCE Release Gate verification failed on ${cleanKey}: ${err.message}`
+    };
+  }
 }
 
 export async function handlePostSealDriftEvent(
@@ -268,23 +337,37 @@ export async function handlePostSealDriftEvent(
   if (!latest) {
     return { checked: true, sealed: false, driftDetected: false };
   }
+  const changeContext = await fetchChangeContext(issueKey, cloudId, forgeApi, { useApp: true });
   const report = await evaluateIssueWithLedger(issueKey, {
     policyPack: latest.policy_pack,
     cloudId,
     forgeApi,
-    sqlClient
+    sqlClient,
+    useApp: true
   });
   if (report.drift.driftDetected) {
-    const evt = await recordDriftEvent(
-      {
-        issueKey: report.issueKey,
-        projectKey: report.projectKey,
-        sealedEvidenceHash: report.drift.sealedEvidenceHash,
-        currentEvidenceHash: report.drift.currentEvidenceHash
-      },
-      sqlClient
-    );
-    return { checked: true, sealed: true, driftDetected: true, event: evt };
+    const [evt, jiraActions] = await Promise.all([
+      recordDriftEvent(
+        {
+          issueKey: report.issueKey,
+          projectKey: report.projectKey,
+          sealedEvidenceHash: report.drift.sealedEvidenceHash,
+          currentEvidenceHash: report.drift.currentEvidenceHash
+        },
+        sqlClient
+      ),
+      applyDriftActionToJira(
+        {
+          issueKey: report.issueKey,
+          sealedEvidenceHash: report.drift.sealedEvidenceHash,
+          currentEvidenceHash: report.drift.currentEvidenceHash,
+          existingLabels: changeContext.issue.labels || [],
+          existingComments: changeContext.issue.comments || []
+        },
+        forgeApi
+      )
+    ]);
+    return { checked: true, sealed: true, driftDetected: true, event: evt, jiraActions };
   }
   return { checked: true, sealed: true, driftDetected: false };
 }

@@ -83,6 +83,13 @@ export function verifyMlDsa65Signature(sealHash, signatureB64, publicKeyB64) {
  * Confluence specs, open blockers, or approvers changes this hash -> triggering
  * automatic Post-Seal Drift detection!
  */
+const INTERNAL_SYSTEM_LABELS = new Set(["clearance-drift-detected", "clearance-sealed"]);
+
+function isClearanceSystemComment(body) {
+  const raw = typeof body === "string" ? body : canonicalStringify(body ?? "");
+  return raw.includes("[CLEARANCE DRIFT ALERT]");
+}
+
 export function computeEvidenceHash(changeContext, evaluation) {
   const issue = changeContext?.issue || {};
   const graph = changeContext?.graph || {};
@@ -90,17 +97,22 @@ export function computeEvidenceHash(changeContext, evaluation) {
     ? String(issue.descriptionText)
     : canonicalStringify(issue.description ?? "");
   const commentsPayload = canonicalStringify(
-    (issue.comments || []).map((c) => ({
-      author: c.author?.accountId || c.authorId || "",
-      body: c.body ?? ""
-    }))
+    (issue.comments || [])
+      .filter((c) => !isClearanceSystemComment(c.body))
+      .map((c) => ({
+        author: c.author?.accountId || c.authorId || "",
+        body: c.body ?? ""
+      }))
   );
   const canonicalPayload = {
     issueKey: issue.key || "",
     summary: String(issue.summary || "").trim(),
     status: String(issue.status || "").trim(),
     priority: String(issue.priority || "").trim(),
-    labels: [...(issue.labels || [])].map((l) => String(l)).sort(),
+    labels: [...(issue.labels || [])]
+      .map((l) => String(l))
+      .filter((l) => !INTERNAL_SYSTEM_LABELS.has(l.toLowerCase()))
+      .sort(),
     descriptionHash: sha3Hex(descPayload),
     commentsHash: sha3Hex(commentsPayload),
     policyPack: evaluation?.policyPack || "",

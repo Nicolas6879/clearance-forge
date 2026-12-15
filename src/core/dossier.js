@@ -25,7 +25,7 @@ export function buildConfluenceDossierHtml({
 
   const controlRows = (evaluation?.controls || []).map((c) => `
     <tr>
-      <td><p><strong>${escXml(c.code)}</strong></p></td>
+      <td><p><strong>${escXml(c.code)}</strong><br/><em>${escXml(c.clause || "")}</em></p></td>
       <td><p>${escXml(c.title)}${c.hardGate ? " <em>(Hard Gate)</em>" : ""}</p></td>
       <td><p><strong>${c.passed ? "PASS" : "FAIL"}</strong> (${c.earned}/${c.weight})</p></td>
       <td><p>${escXml(c.evidence)}</p></td>
@@ -63,6 +63,7 @@ export function buildConfluenceDossierHtml({
           <tr><th><p>Chain Seal Hash (SHA3-256)</p></th><td><p><code>${escXml(attestation.seal_hash || "")}</code></p></td></tr>
           <tr><th><p>Previous Chain Hash</p></th><td><p><code>${escXml(attestation.prev_hash || "")}</code></p></td></tr>
           <tr><th><p>Post-Quantum Digital Signature</p></th><td><p><strong>${escXml(attestation.pqc_algorithm || "ML-DSA-65 (NIST FIPS 204)")}</strong> · <code>${escXml(String(attestation.pqc_signature || "").slice(0, 56))}…</code></p></td></tr>
+          <tr><th><p>Offline Zero-Trust Verification</p></th><td><p>Verify independently without trusting CLEARANCE:<br/><code>node harness/verify-seal.mjs --seal ${escXml(attestation.seal_hash || "")} --sig &lt;signature_b64&gt; --pub &lt;public_key_b64&gt;</code></p></td></tr>
           <tr><th><p>Attested By</p></th><td><p>${escXml(attestation.attested_by || "Unknown")}</p></td></tr>
           <tr><th><p>Attested At (UTC)</p></th><td><p>${escXml(attestation.attested_at || generatedAt)}</p></td></tr>
           <tr><th><p>Drift Check</p></th><td><p><strong>${escXml(driftStatus?.status || "SEAL_INTACT")}</strong></p></td></tr>

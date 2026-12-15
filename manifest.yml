@@ -31,6 +31,12 @@ modules:
       render: native
       title: Clearance Command Center
 
+  jira:workflowValidator:
+    - key: clearance-release-gate
+      name: CLEARANCE Quantum-Safe Release Gate
+      description: Blocks Jira release transitions unless the issue holds an intact, non-drifted NIST FIPS 204 ML-DSA-65 attestation in Forge SQL.
+      function: fn-workflow-gate
+
   sql:
     - key: main
       engine: mysql
@@ -202,6 +208,8 @@ modules:
       handler: index.resolverHandler
     - key: drift-trigger-fn
       handler: index.driftTriggerHandler
+    - key: fn-workflow-gate
+      handler: index.workflowValidatorHandler
     - key: fn-check-clearance
       handler: index.checkReleaseClearanceAction
     - key: fn-trace-graph

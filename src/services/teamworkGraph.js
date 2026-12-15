@@ -7,9 +7,11 @@ async function getForgeApiMod() {
   return cachedForgeApiMod;
 }
 
-async function resolveClientAndRoute(forgeApiOverride) {
+async function resolveClientAndRoute(forgeApiOverride, { useApp = false } = {}) {
   if (forgeApiOverride) {
-    const client = typeof forgeApiOverride.asUser === "function" ? forgeApiOverride.asUser() : forgeApiOverride;
+    const client = useApp && typeof forgeApiOverride.asApp === "function"
+      ? forgeApiOverride.asApp()
+      : (typeof forgeApiOverride.asUser === "function" ? forgeApiOverride.asUser() : forgeApiOverride);
     const rawRoute = (strings, ...vals) => strings.reduce((acc, s, i) => acc + s + (vals[i] !== undefined ? encodeURIComponent(String(vals[i])) : ""), "");
     return { client, route: rawRoute };
   }
@@ -18,7 +20,8 @@ async function resolveClientAndRoute(forgeApiOverride) {
     ? mod
     : (typeof mod?.default?.asUser === "function" ? mod.default : mod?.default?.default);
   const routeFn = typeof mod?.route === "function" ? mod.route : mod?.default?.route;
-  return { client: apiRoot.asUser(), route: routeFn };
+  const client = useApp ? apiRoot.asApp() : apiRoot.asUser();
+  return { client, route: routeFn };
 }
 
 const CONFLUENCE_URL_RE = /\/wiki\/(?:spaces\/[^/]+\/pages\/(\d+)|pages\/viewpage\.action\?pageId=(\d+))/i;
@@ -138,13 +141,13 @@ export async function queryTeamworkGraphForIssue(issueAri, forgeApi = null) {
  * 2. Jira Remote Links (Confluence pages linked via web/app links)
  * 3. Atlassian Teamwork Graph (/gateway/api/graphql/twg)
  */
-export async function fetchChangeContext(issueKey, cloudId = null, forgeApi = null) {
+export async function fetchChangeContext(issueKey, cloudId = null, forgeApi = null, { useApp = false } = {}) {
   const cleanKey = String(issueKey || "").trim().toUpperCase();
   if (!/^[A-Z][A-Z0-9_]+-\d+$/.test(cleanKey)) {
     throw new Error(`Invalid Jira issue key "${issueKey}". Expected format like FIN-42.`);
   }
 
-  const { client, route } = await resolveClientAndRoute(forgeApi);
+  const { client, route } = await resolveClientAndRoute(forgeApi, { useApp });
   const [issueRes, remoteLinksRes] = await Promise.all([
     client.requestJira(
       route`/rest/api/3/issue/${cleanKey}?fields=summary,description,status,priority,labels,reporter,assignee,creator,comment,issuelinks,project,updated`,
@@ -296,6 +299,57 @@ export async function fetchCurrentUserLabel(accountId, forgeApi = null) {
   } catch {
     return id;
   }
+}
+
+/**
+ * Actively enforces Post-Seal Drift in Jira: adds the `clearance-drift-detected` label
+ * and posts a deduplicated forensic drift alert comment using app context (safe in background triggers).
+ */
+export async function applyDriftActionToJira(
+  { issueKey, sealedEvidenceHash, currentEvidenceHash, existingLabels = [], existingComments = [] },
+  forgeApi = null
+) {
+  const { client, route } = await resolveClientAndRoute(forgeApi, { useApp: true });
+  const actions = { labelAdded: false, commentPosted: false };
+
+  const hasLabel = existingLabels.some((l) => String(l).toLowerCase() === "clearance-drift-detected");
+  if (!hasLabel) {
+    const res = await client
+      .requestJira(route`/rest/api/3/issue/${issueKey}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          update: {
+            labels: [{ add: "clearance-drift-detected" }, { remove: "clearance-sealed" }]
+          }
+        })
+      })
+      .catch(() => null);
+    actions.labelAdded = Boolean(res?.ok);
+  }
+
+  const shortCur = String(currentEvidenceHash || "").slice(0, 14);
+  const shortOld = String(sealedEvidenceHash || "").slice(0, 14);
+  const alreadyCommented = existingComments.some((c) => JSON.stringify(c.body || "").includes(shortCur));
+  if (!alreadyCommented && shortCur) {
+    const alertText = `[CLEARANCE DRIFT ALERT] Post-Seal Evidence Drift detected on ${issueKey}. Sealed SHA3-256 fingerprint (${shortOld}…) no longer matches live Jira/Teamwork Graph state (${shortCur}…). Release transition is blocked until controls are re-verified and a fresh NIST FIPS 204 ML-DSA-65 attestation is sealed.`;
+    const res = await client
+      .requestJira(route`/rest/api/3/issue/${issueKey}/comment`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          body: {
+            type: "doc",
+            version: 1,
+            content: [{ type: "paragraph", content: [{ type: "text", text: alertText }] }]
+          }
+        })
+      })
+      .catch(() => null);
+    actions.commentPosted = Boolean(res?.ok);
+  }
+
+  return actions;
 }
 
 /**
