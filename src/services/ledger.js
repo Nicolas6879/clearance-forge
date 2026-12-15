@@ -106,9 +106,15 @@ export async function getOrCreateSitePqKeypair(secretStore = null) {
 export async function ensureSchema(sqlClient = null) {
   if (schemaInitialized && !sqlClient) return;
   const client = sqlClient || (await getForgeSql()).sql;
-  await client.prepare(DDL_ATTESTATIONS).execute();
-  await client.prepare(DDL_PROJECT_POLICIES).execute();
-  await client.prepare(DDL_DRIFT_EVENTS).execute();
+  const runDdl = async (ddl) => {
+    if (typeof client.executeDDL === "function") {
+      return client.executeDDL(ddl);
+    }
+    return client.prepare(ddl).execute();
+  };
+  await runDdl(DDL_ATTESTATIONS);
+  await runDdl(DDL_PROJECT_POLICIES);
+  await runDdl(DDL_DRIFT_EVENTS);
   if (!sqlClient) schemaInitialized = true;
 }
 

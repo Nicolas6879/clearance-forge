@@ -43,6 +43,11 @@ resolver.define("getIssueClearance", async ({ payload, context }) => {
   }
 });
 
+function formatErr(err) {
+  const detail = err?.context?.debug?.sqlMessage || err?.context?.debug?.message || err?.message || "Unexpected Forge error";
+  return String(detail);
+}
+
 resolver.define("sealAttestation", async ({ payload, context }) => {
   const issueKey = payload?.issueKey || context?.extension?.issue?.key;
   if (!issueKey) return { ok: false, error: "No Jira issue key provided." };
@@ -54,7 +59,8 @@ resolver.define("sealAttestation", async ({ payload, context }) => {
       cloudId: context?.cloudId || null
     });
   } catch (err) {
-    return { ok: false, error: err.message };
+    console.error("sealAttestation error:", err);
+    return { ok: false, error: formatErr(err) };
   }
 });
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import ForgeReconciler, {
   Badge,
   Box,
@@ -31,17 +31,140 @@ function verdictAppearance(verdict) {
   return "removed";
 }
 
+/**
+ * Isolated action bar component so typing in the Forge UI Kit Textfield never re-renders
+ * the parent DynamicTable (eliminating dropped keystrokes) and renders feedback right next
+ * to the clicked buttons!
+ */
+function SealActionBar({ issueKey, policyPack, verdict, onSealed, onPublished }) {
+  const rationaleRef = useRef("");
+  const [inputKey, setInputKey] = useState(0);
+  const [busyAction, setBusyAction] = useState(null);
+  const [actionBanner, setActionBanner] = useState(null);
+
+  const handleSeal = async () => {
+    setBusyAction("seal");
+    setActionBanner(null);
+    try {
+      const res = await invoke("sealAttestation", {
+        issueKey,
+        policyPack,
+        rationale: rationaleRef.current
+      });
+      if (res?.ok) {
+        setActionBanner({
+          type: "success",
+          title: `Quantum-Safe Seal Recorded in Forge SQL (${res.attestation.verdict})`,
+          body: `SHA3-256 seal ${res.attestation.seal_hash.slice(0, 16)}… signed with NIST FIPS 204 ML-DSA-65 (${res.chainIntegrity.pqcVerifiedCount}/${res.chainIntegrity.checkedCount} PQC-verified records).`
+        });
+        rationaleRef.current = "";
+        setInputKey((k) => k + 1);
+        await onSealed();
+      } else {
+        setActionBanner({
+          type: "warning",
+          title: "Release Gate Blocked Sealing",
+          body: res?.error || "Hard gate failed. Close required controls or enter an executive waiver rationale (>= 10 characters)."
+        });
+      }
+    } catch (err) {
+      setActionBanner({
+        type: "error",
+        title: "Sealing Failed",
+        body: err?.message || "Forge SQL invocation error."
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handlePublishDossier = async () => {
+    setBusyAction("dossier");
+    setActionBanner(null);
+    try {
+      const res = await invoke("publishDossier", { issueKey, policyPack });
+      if (res?.ok) {
+        setActionBanner({
+          type: "success",
+          title: "Confluence Audit Dossier Published & Linked",
+          body: `Published "${res.dossier.title}" in Confluence space ${res.dossier.spaceKey} and linked back to ${issueKey}.`,
+          url: res.dossier.url
+        });
+        await onPublished();
+      } else {
+        setActionBanner({
+          type: "error",
+          title: "Dossier Publish Failed",
+          body: res?.error || "Could not create Confluence page."
+        });
+      }
+    } catch (err) {
+      setActionBanner({
+        type: "error",
+        title: "Dossier Invocation Error",
+        body: err?.message || "Confluence API error."
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  return (
+    <Stack space="space.150">
+      <Text>
+        <Strong>
+          {verdict === "BLOCKED"
+            ? "Executive Waiver / Single-User Rationale (required >= 10 chars to seal BLOCKED change)"
+            : "Attestation Note (optional — stored inside immutable ML-DSA-65 seal)"}
+        </Strong>
+      </Text>
+      <Textfield
+        key={inputKey}
+        name="rationale"
+        defaultValue=""
+        placeholder="e.g. Executive emergency waiver 2026-01 or Q4 release board sign-off..."
+        onChange={(e) => {
+          rationaleRef.current = e?.target?.value ?? "";
+        }}
+      />
+      <ButtonGroup>
+        <Button
+          appearance="primary"
+          isDisabled={busyAction !== null}
+          isLoading={busyAction === "seal"}
+          onClick={handleSeal}
+        >
+          Seal Quantum-Safe Attestation (ML-DSA-65)
+        </Button>
+        <Button
+          appearance="default"
+          isDisabled={busyAction !== null}
+          isLoading={busyAction === "dossier"}
+          onClick={handlePublishDossier}
+        >
+          Publish Confluence Audit Dossier
+        </Button>
+      </ButtonGroup>
+
+      {actionBanner && (
+        <SectionMessage title={actionBanner.title} appearance={actionBanner.type}>
+          <Text>{actionBanner.body}</Text>
+          {actionBanner.url && <Link href={actionBanner.url} openNewTab>Open Confluence Audit Dossier →</Link>}
+        </SectionMessage>
+      )}
+    </Stack>
+  );
+}
+
 function IssueClearancePanel({ issueKey }) {
   const [policyPack, setPolicyPack] = useState("FINTECH_PCI_SOC2");
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [rationale, setRationale] = useState("");
-  const [banner, setBanner] = useState(null);
+  const [loadError, setLoadError] = useState(null);
 
   const loadAudit = useCallback(async (packOverride = null) => {
     setLoading(true);
-    setBanner(null);
+    setLoadError(null);
     try {
       const res = await invoke("getIssueClearance", {
         issueKey,
@@ -51,10 +174,10 @@ function IssueClearancePanel({ issueKey }) {
         setData(res);
         setPolicyPack(res.evaluation.policyPack);
       } else {
-        setBanner({ type: "error", title: "Audit failed", body: res?.error || "Unable to evaluate issue." });
+        setLoadError(res?.error || "Unable to evaluate issue.");
       }
     } catch (err) {
-      setBanner({ type: "error", title: "Audit Invocation Error", body: err?.message || "Unexpected Forge error. Click Re-Scan Graph to retry." });
+      setLoadError(err?.message || "Unexpected Forge error. Click Re-Scan Graph to retry.");
     } finally {
       setLoading(false);
     }
@@ -68,52 +191,6 @@ function IssueClearancePanel({ issueKey }) {
     const next = opt?.value || "FINTECH_PCI_SOC2";
     setPolicyPack(next);
     loadAudit(next);
-  };
-
-  const handleSeal = async () => {
-    setBusy(true);
-    setBanner(null);
-    try {
-      const res = await invoke("sealAttestation", { issueKey, policyPack, rationale });
-      if (res?.ok) {
-        setBanner({
-          type: "success",
-          title: "Quantum-Safe Seal Recorded in Forge SQL (SHA3-256 + ML-DSA-65)",
-          body: `Chain seal ${res.attestation.seal_hash.slice(0, 16)}… signed with NIST FIPS 204 ML-DSA-65 (${res.chainIntegrity.pqcVerifiedCount}/${res.chainIntegrity.checkedCount} PQC-verified records).`
-        });
-        setRationale("");
-        await loadAudit(policyPack);
-      } else {
-        setBanner({ type: "warning", title: "Release Gate Blocked Sealing", body: res?.error || "Hard gate failure." });
-      }
-    } catch (err) {
-      setBanner({ type: "error", title: "Sealing Failed", body: err?.message || "Forge SQL invocation error." });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handlePublishDossier = async () => {
-    setBusy(true);
-    setBanner(null);
-    try {
-      const res = await invoke("publishDossier", { issueKey, policyPack });
-      if (res?.ok) {
-        setBanner({
-          type: "success",
-          title: "Confluence Audit Dossier Published",
-          body: `Created "${res.dossier.title}" in space ${res.dossier.spaceKey} and linked back to ${issueKey}.`,
-          url: res.dossier.url
-        });
-        await loadAudit(policyPack);
-      } else {
-        setBanner({ type: "error", title: "Dossier Publish Failed", body: res?.error || "Could not create Confluence page." });
-      }
-    } catch (err) {
-      setBanner({ type: "error", title: "Dossier Invocation Error", body: err?.message || "Confluence API error." });
-    } finally {
-      setBusy(false);
-    }
   };
 
   if (loading && !data) {
@@ -172,18 +249,25 @@ function IssueClearancePanel({ issueKey }) {
           )}
         </Inline>
 
-        {drift?.driftDetected && (
-          <SectionMessage title="Post-Seal Evidence Drift Detected" appearance="warning">
+        {ev?.cappedByHardGate && (
+          <SectionMessage title={`Score Capped at ${ev.score}/100 by Hard Gate`} appearance="information">
             <Text>
-              This issue changed after its last Forge SQL SHA-256 attestation ({drift.sealedEvidenceHash?.slice(0, 12)}… → {drift.currentEvidenceHash?.slice(0, 12)}…). Re-verify controls and seal a fresh attestation before release.
+              Raw weighted score under <Strong>{ev.policyName}</Strong> is <Strong>{ev.rawScore}/100</Strong>, capped at 64/100 until mandatory Hard Gate(s) pass ({ev.failedHardGates.map((g) => g.code).join(", ")}).
             </Text>
           </SectionMessage>
         )}
 
-        {banner && (
-          <SectionMessage title={banner.title} appearance={banner.type}>
-            <Text>{banner.body}</Text>
-            {banner.url && <Link href={banner.url} openNewTab>Open Confluence Audit Dossier →</Link>}
+        {drift?.driftDetected && (
+          <SectionMessage title="Post-Seal Evidence Drift Detected" appearance="warning">
+            <Text>
+              This issue changed after its last Forge SQL ML-DSA-65 attestation ({drift.sealedEvidenceHash?.slice(0, 12)}… → {drift.currentEvidenceHash?.slice(0, 12)}…). Re-verify controls and seal a fresh quantum-safe attestation before release.
+            </Text>
+          </SectionMessage>
+        )}
+
+        {loadError && (
+          <SectionMessage title="Audit Error" appearance="error">
+            <Text>{loadError}</Text>
           </SectionMessage>
         )}
 
@@ -196,7 +280,7 @@ function IssueClearancePanel({ issueKey }) {
               onChange={handlePolicyChange}
             />
           </Box>
-          <Button appearance="subtle" isDisabled={loading || busy} onClick={() => loadAudit(policyPack)}>
+          <Button appearance="subtle" isDisabled={loading} onClick={() => loadAudit(policyPack)}>
             Re-Scan Graph
           </Button>
         </Inline>
@@ -227,22 +311,13 @@ function IssueClearancePanel({ issueKey }) {
           </SectionMessage>
         )}
 
-        <Stack space="space.100">
-          <Textfield
-            name="rationale"
-            placeholder="Attestation note (required >=10 chars for executive waiver if BLOCKED)..."
-            value={rationale}
-            onChange={(e) => setRationale(e.target.value)}
-          />
-          <ButtonGroup>
-            <Button appearance="primary" isDisabled={busy} onClick={handleSeal}>
-              Seal Quantum-Safe Attestation (ML-DSA-65)
-            </Button>
-            <Button appearance="default" isDisabled={busy} onClick={handlePublishDossier}>
-              Publish Confluence Audit Dossier
-            </Button>
-          </ButtonGroup>
-        </Stack>
+        <SealActionBar
+          issueKey={issueKey}
+          policyPack={policyPack}
+          verdict={ev?.verdict}
+          onSealed={() => loadAudit(policyPack)}
+          onPublished={() => loadAudit(policyPack)}
+        />
       </Stack>
     </Box>
   );
@@ -299,7 +374,7 @@ function ProjectCommandCenter({ projectKey }) {
       <Box padding="space.300">
         <Inline space="space.100" alignBlock="center">
           <Spinner size="medium" />
-          <Text>Auditing {projectKey} releases &amp; verifying Forge SQL SHA-256 ledger integrity…</Text>
+          <Text>Auditing {projectKey} releases &amp; verifying Forge SQL quantum-safe ledger integrity…</Text>
         </Inline>
       </Box>
     );
@@ -334,7 +409,7 @@ function ProjectCommandCenter({ projectKey }) {
       { key: "issue", content: "Issue" },
       { key: "verdict", content: "Sealed Verdict" },
       { key: "score", content: "Score" },
-      { key: "hash", content: "Chain Seal SHA-256" },
+      { key: "hash", content: "Chain Seal (SHA3-256 + ML-DSA-65)" },
       { key: "at", content: "Attested (UTC)" }
     ]
   };
@@ -346,12 +421,21 @@ function ProjectCommandCenter({ projectKey }) {
       { key: "issue", content: <Strong>{a.issue_key}</Strong> },
       { key: "verdict", content: <Lozenge appearance={verdictAppearance(a.verdict)}>{a.verdict}</Lozenge> },
       { key: "score", content: <Text>{a.score}/100</Text> },
-      { key: "hash", content: <Text>{String(a.seal_hash || "").slice(0, 18)}…</Text> },
+      { key: "hash", content: <Text>{String(a.seal_hash || "").slice(0, 18)}… ({a.pqc_algorithm || "ML-DSA-65"})</Text> },
       { key: "at", content: <Text>{a.attested_at}</Text> }
     ]
   }));
 
+  const checkedCount = data?.chainIntegrity?.checkedCount || 0;
+  const pqcCount = data?.chainIntegrity?.pqcVerifiedCount || 0;
   const chainOk = data?.chainIntegrity?.valid !== false;
+
+  const ledgerBannerAppearance = !chainOk ? "error" : checkedCount === 0 ? "information" : "success";
+  const ledgerBannerTitle = !chainOk
+    ? "WARNING: Forge SQL Quantum-Safe Ledger Integrity / ML-DSA-65 Signature Mismatch!"
+    : checkedCount === 0
+      ? "Forge SQL Quantum-Safe Audit Ledger: Ready (0 attestations sealed yet)"
+      : `Forge SQL Quantum-Safe Ledger Integrity: VERIFIED (${checkedCount} SHA3-256 + ${pqcCount} ML-DSA-65 FIPS 204 signatures)`;
 
   return (
     <Box padding="space.300">
@@ -359,17 +443,14 @@ function ProjectCommandCenter({ projectKey }) {
         <Inline spread="space-between" alignBlock="center">
           <Stack space="space.050">
             <Heading as="h1">CLEARANCE Command Center · {projectKey}</Heading>
-            <Text>Autonomous Regulatory Change-Control · Teamwork Graph + Forge SQL + Rovo Agent &amp; MCP</Text>
+            <Text>Autonomous Regulatory Change-Control · Teamwork Graph + Quantum-Safe Forge SQL + Rovo Agent &amp; MCP</Text>
           </Stack>
           <Button appearance="primary" isDisabled={loading || saving} onClick={() => loadProject()}>
             Refresh Project Audit
           </Button>
         </Inline>
 
-        <SectionMessage
-          title={chainOk ? `Forge SQL Quantum-Safe Ledger Integrity: VERIFIED (${data?.chainIntegrity?.checkedCount || 0} SHA3-256 + ${data?.chainIntegrity?.pqcVerifiedCount || 0} ML-DSA-65 FIPS 204 signatures)` : "WARNING: Forge SQL Quantum-Safe Ledger Integrity / ML-DSA-65 Signature Mismatch!"}
-          appearance={chainOk ? "success" : "error"}
-        >
+        <SectionMessage title={ledgerBannerTitle} appearance={ledgerBannerAppearance}>
           <Text>
             Active Policy: <Strong>{data?.policyName}</Strong> · Approved: <Strong>{data?.counts?.approved || 0}</Strong> · Conditional: <Strong>{data?.counts?.conditional || 0}</Strong> · Blocked: <Strong>{data?.counts?.blocked || 0}</Strong> · Post-Seal Drift: <Strong>{data?.counts?.driftDetected || 0}</Strong>
           </Text>
@@ -394,8 +475,12 @@ function ProjectCommandCenter({ projectKey }) {
         <Heading as="h2">Active Regulated Changes</Heading>
         <DynamicTable head={issueHead} rows={issueRows} emptyView={<Text>No issues found in project {projectKey}.</Text>} />
 
-        <Heading as="h2">Immutable SHA-256 Attestation Ledger (Forge SQL)</Heading>
-        <DynamicTable head={ledgerHead} rows={ledgerRows} emptyView={<Text>No attestations sealed yet. Open any Jira issue and click "Seal SHA-256 Attestation".</Text>} />
+        <Heading as="h2">Immutable Quantum-Safe Attestation Ledger (Forge SQL · SHA3-256 + ML-DSA-65)</Heading>
+        <DynamicTable
+          head={ledgerHead}
+          rows={ledgerRows}
+          emptyView={<Text>No attestations sealed yet. Open any Jira issue and click "Seal Quantum-Safe Attestation (ML-DSA-65)".</Text>}
+        />
       </Stack>
     </Box>
   );

@@ -22,6 +22,11 @@ async function resolveClientAndRoute(forgeApiOverride) {
 }
 
 const CONFLUENCE_URL_RE = /\/wiki\/(?:spaces\/[^/]+\/pages\/(\d+)|pages\/viewpage\.action\?pageId=(\d+))/i;
+const AUDIT_DOSSIER_TITLE_RE = /\[CLEARANCE Audit Dossier\]/i;
+
+export function isGeneratedAuditDossier(title = "") {
+  return AUDIT_DOSSIER_TITLE_RE.test(String(title || ""));
+}
 
 /**
  * Extracts Confluence page ID from a Jira Remote Link URL if present.
@@ -164,11 +169,25 @@ export async function fetchChangeContext(issueKey, cloudId = null, forgeApi = nu
 
   const twg = await queryTeamworkGraphForIssue(issueAri, forgeApi);
 
-  // Fuse Confluence pages from Teamwork Graph + Jira Remote Links
+  // Fuse Confluence specs from Teamwork Graph + Jira Remote Links.
+  // Strictly separate generated [CLEARANCE Audit Dossier] pages so a dossier can NEVER self-validate CTRL-01!
   const pagesMap = new Map();
+  const auditDossiers = [];
+  const ingestPage = (pageObj, fallbackKey) => {
+    if (isGeneratedAuditDossier(pageObj.title)) {
+      if (!auditDossiers.some((d) => d.url === pageObj.url || (pageObj.id && d.id === pageObj.id))) {
+        auditDossiers.push(pageObj);
+      }
+      return;
+    }
+    const k = pageObj.id || fallbackKey || pageObj.title;
+    if (!pagesMap.has(k)) {
+      pagesMap.set(k, pageObj);
+    }
+  };
+
   for (const p of twg.confluencePages) {
-    const key = p.id || p.title;
-    pagesMap.set(key, p);
+    ingestPage(p, p.id || p.title);
   }
   for (const rl of Array.isArray(remoteLinks) ? remoteLinks : []) {
     const url = rl?.object?.url || "";
@@ -176,15 +195,15 @@ export async function fetchChangeContext(issueKey, cloudId = null, forgeApi = nu
     const appType = String(rl?.application?.type || "").toLowerCase();
     const pageId = extractConfluencePageId(url);
     if (pageId || appType.includes("confluence") || /confluence|\/wiki\//i.test(url)) {
-      const k = pageId || url || title;
-      if (!pagesMap.has(k)) {
-        pagesMap.set(k, {
-          id: pageId || k,
+      ingestPage(
+        {
+          id: pageId || url || title,
           title: title || `Confluence Page ${pageId || ""}`.trim(),
           url,
           source: "jira_remote_link"
-        });
-      }
+        },
+        pageId || url || title
+      );
     }
   }
 
@@ -253,6 +272,7 @@ export async function fetchChangeContext(issueKey, cloudId = null, forgeApi = nu
       twgQueryStatus: twg.status,
       twgNodesCount: 1 + confluencePages.length + linkedIssues.length + Math.min(5, comments.length),
       confluencePages,
+      auditDossiers,
       linkedIssues
     }
   };

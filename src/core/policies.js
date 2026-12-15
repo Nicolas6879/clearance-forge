@@ -117,7 +117,9 @@ export function evaluateClearance(changeContext, policyPackId = DEFAULT_POLICY_P
   const issue = changeContext?.issue || {};
   const graph = changeContext?.graph || {};
 
-  const linkedPages = Array.isArray(graph.confluencePages) ? graph.confluencePages : [];
+  const rawLinkedPages = Array.isArray(graph.confluencePages) ? graph.confluencePages : [];
+  // Defense-in-depth: never let a generated CLEARANCE Audit Dossier self-validate CTRL-01
+  const linkedPages = rawLinkedPages.filter((p) => !/\[CLEARANCE Audit Dossier\]/i.test(String(p?.title || "")));
   const linkedIssues = Array.isArray(graph.linkedIssues) ? graph.linkedIssues : [];
   const comments = Array.isArray(issue.comments) ? issue.comments : [];
   const labels = Array.isArray(issue.labels) ? issue.labels.map((l) => String(l).toLowerCase()) : [];
@@ -285,11 +287,12 @@ export function evaluateClearance(changeContext, policyPackId = DEFAULT_POLICY_P
     remediation: hasRiskClass ? null : "Add risk classification or regulatory scope label (e.g., pci-scope, hipaa, risk-low/med/high)."
   });
 
-  const rawScore = controls.reduce((sum, c) => sum + c.earned, 0);
+  const rawScore = Math.round(controls.reduce((sum, c) => sum + c.earned, 0));
   const failedHardGates = controls.filter((c) => c.hardGate && !c.passed);
   const failedControls = controls.filter((c) => !c.passed);
 
-  let score = Math.round(rawScore);
+  let score = rawScore;
+  const cappedByHardGate = failedHardGates.length > 0 && rawScore > 64;
   if (failedHardGates.length > 0) {
     // Hard gate cap prevents passing via cosmetic soft controls
     score = Math.min(score, 64);
@@ -310,6 +313,8 @@ export function evaluateClearance(changeContext, policyPackId = DEFAULT_POLICY_P
     policyName: policy.name,
     industry: policy.industry,
     score,
+    rawScore,
+    cappedByHardGate,
     minApprovalScore: policy.minApprovalScore,
     verdict,
     canSealWithoutWaiver: verdict === "APPROVED",

@@ -74,7 +74,7 @@ modules:
 
   rovo:skill:
     - key: clearance-audit-skill
-      name: Regulatory Change Clearance Auditor
+      name: Clearance Policy Gate Skill
       description: Verify Jira-Confluence-Approver traceability in the Teamwork Graph,
         enforce Separation of Duties, seal SHA-256 Forge SQL attestations, and
         publish Confluence audit dossiers.

@@ -21,8 +21,18 @@ function createMockSql() {
   let nextAttId = 1;
   let nextDriftId = 1;
 
+  let ddlCalls = 0;
+
   return {
-    _state: { attestations, policies, driftEvents },
+    _state: { attestations, policies, driftEvents, get ddlCalls() { return ddlCalls; } },
+    async executeDDL(query) {
+      const q = query.replace(/\s+/g, " ").trim().toUpperCase();
+      if (!q.startsWith("CREATE TABLE")) {
+        throw new Error("executeDDL only accepts DDL statements");
+      }
+      ddlCalls += 1;
+      return { rows: [] };
+    },
     prepare(query) {
       let params = [];
       return {
@@ -32,7 +42,9 @@ function createMockSql() {
         },
         async execute() {
           const q = query.replace(/\s+/g, " ").trim().toUpperCase();
-          if (q.startsWith("CREATE TABLE")) return { rows: [] };
+          if (q.startsWith("CREATE TABLE")) {
+            throw new Error("SQL_POLICY_VIOLATION: DDL must use sql.executeDDL(), not sql.prepare()");
+          }
 
           if (q.startsWith("SELECT PROJECT_KEY, POLICY_PACK FROM") || q.startsWith("SELECT PROJECT_KEY, POLICY_PACK,")) {
             const p = policies.get(params[0]);
@@ -327,6 +339,26 @@ test("orchestrator: full end-to-end seal -> ledger chain -> post-seal drift dete
   sql._state.attestations[0].score = 50;
   const tamperedLedger = await getProjectLedger("FIN", sql);
   assert.equal(tamperedLedger.chainIntegrity.valid, false);
+});
+
+test("regression: generated [CLEARANCE Audit Dossier] pages are excluded from CTRL-01 so a dossier can never self-validate", async () => {
+  const sql = createMockSql();
+  const db = makeIssuesFixture();
+  db["FIN-11"].remoteLinks = [
+    {
+      application: { type: "com.atlassian.confluence" },
+      object: {
+        title: "[CLEARANCE Audit Dossier] FIN-11 — FINTECH_PCI_SOC2",
+        url: "https://site.atlassian.net/wiki/spaces/FIN/pages/999999"
+      }
+    }
+  ];
+  const forgeApi = createMockForgeApi(db, { twgEnabled: false });
+  const ev = await evaluateIssueWithLedger("FIN-11", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
+  assert.equal(ev.graph.confluencePages.length, 0);
+  assert.equal(ev.graph.auditDossiers.length, 1);
+  assert.equal(ev.evaluation.controls.find((c) => c.code === "CTRL-01").passed, false);
+  assert.ok(sql._state.ddlCalls >= 3, "DDL must be executed via sql.executeDDL()");
 });
 
 test("entrypoint: src/index.js boots cleanly without ESM/CJS Resolver constructor error and exports all handlers", async () => {
