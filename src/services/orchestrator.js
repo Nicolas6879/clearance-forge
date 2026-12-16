@@ -9,6 +9,7 @@ import {
 import {
   appendAttestation,
   attachDossierToLatestAttestation,
+  clearOpenDriftEvents,
   getLatestAttestation,
   getProjectLedger,
   getProjectPolicySettings,
@@ -223,9 +224,10 @@ export async function sealIssueAttestation(
     secretStore
   );
 
-  // Remove any stale clearance-drift-detected label and mark issue as clearance-sealed
-  const [, ledger] = await Promise.all([
+  // Remove any stale clearance-drift-detected label, clear resolved drift episodes, and mark issue as clearance-sealed
+  const [, , ledger] = await Promise.all([
     markIssueSealedInJira(report.issueKey, forgeApi),
+    clearOpenDriftEvents(report.issueKey, sqlClient).catch(() => null),
     getProjectLedger(projectKey, sqlClient, secretStore)
   ]);
 
@@ -509,7 +511,10 @@ export async function handlePostSealDriftEvent(
       : { labelAdded: false, commentPosted: false, deduplicated: true };
     return { checked: true, sealed: true, driftDetected: true, event: evt, jiraActions };
   }
-  // If the issue reverted back to its exact sealed evidence hash, automatically clear any stale drift label!
+  // Issue reverted back to its exact sealed evidence hash:
+  // 1) Clear open drift episodes in SQL so any FUTURE recurrence of the same edit alerts again!
+  // 2) Automatically restore `clearance-sealed` label if `clearance-drift-detected` is still present.
+  await clearOpenDriftEvents(report.issueKey, sqlClient).catch(() => null);
   const hasStaleDriftLabel = (report.issueContext?.labels || []).some(
     (l) => String(l).toLowerCase() === "clearance-drift-detected"
   );

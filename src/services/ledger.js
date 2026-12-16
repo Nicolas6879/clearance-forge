@@ -568,6 +568,16 @@ export async function recordDriftEvent(
   }
 }
 
+export async function clearOpenDriftEvents(issueKey, sqlClient = null) {
+  await ensureSchema(sqlClient);
+  const client = sqlClient || (await getForgeSql()).sql;
+  await client
+    .prepare("DELETE FROM clearance_drift_events_v2 WHERE issue_key = ?")
+    .bindParams(String(issueKey).toUpperCase())
+    .execute();
+  return { cleared: true, issueKey: String(issueKey).toUpperCase() };
+}
+
 export async function attachDossierToLatestAttestation(issueKey, pageId, pageUrl, sqlClient = null) {
   await ensureSchema(sqlClient);
   const client = sqlClient || (await getForgeSql()).sql;

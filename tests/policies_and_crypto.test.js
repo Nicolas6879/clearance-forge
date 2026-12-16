@@ -135,13 +135,31 @@ test("security/P0: negation-aware policy engine rejects 'NOT approved / I reject
     "Approved, sandbox only",
     "Approved, rolled back",
     "Approved, no objections. Sike.",
-    "Approved 👎"
+    "Approved 👎",
+    "Approved, tests passed initially",
+    "Approved, no issues found initially"
   ];
   for (const phrase of whitelistBypasses) {
     assert.notEqual(classifyReviewComment(phrase), "APPROVED", `Whitelist MUST reject conditional/caveated comment: "${phrase}"`);
   }
-  assert.equal(classifyReviewComment("Approved, no blockers"), "APPROVED");
-  assert.equal(classifyReviewComment("approved with no objections, tests are not failing"), "APPROVED");
+  // Unrecognized extra prose returns NEUTRAL (fails closed without falsely vetoing another reviewer's approval!)
+  assert.equal(classifyReviewComment("Approved, tests passed initially"), "NEUTRAL");
+
+  // Natural legitimate approvals MUST pass cleanly
+  const naturalApprovals = [
+    "Approved, no blockers",
+    "approved with no objections, tests are not failing",
+    "Approved per SOP-42",
+    "Approved for production release 4.2",
+    "Approved for the production release",
+    "*Approved* for production",
+    "Approved for production, great work team",
+    "LGTM, merged",
+    "Approved, no blockers. Cheers."
+  ];
+  for (const okPhrase of naturalApprovals) {
+    assert.equal(classifyReviewComment(okPhrase), "APPROVED", `Natural approval MUST pass: "${okPhrase}"`);
+  }
   assert.equal(classifyReviewComment("LGTM, zero issues found — approved for production."), "APPROVED");
   assert.equal(classifyReviewComment("Approved for production release."), "APPROVED");
 

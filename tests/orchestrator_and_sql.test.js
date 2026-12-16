@@ -132,6 +132,13 @@ function createMockSql() {
             }
             return { rows: [] };
           }
+          if (q.startsWith("DELETE FROM CLEARANCE_DRIFT_EVENTS_V2 WHERE ISSUE_KEY = ?")) {
+            const targetKey = params[0];
+            for (let i = driftEvents.length - 1; i >= 0; i--) {
+              if (driftEvents[i].issue_key === targetKey) driftEvents.splice(i, 1);
+            }
+            return { rows: [] };
+          }
           if (q.startsWith("INSERT INTO CLEARANCE_DRIFT_EVENTS_V2")) {
             const [issue_key, project_key, sealed_evidence_hash, current_evidence_hash, detected_at] = params;
             if (driftEvents.some((d) => d.issue_key === issue_key && d.sealed_evidence_hash === sealed_evidence_hash && d.current_evidence_hash === current_evidence_hash)) {
@@ -519,6 +526,17 @@ test("orchestrator: full end-to-end seal -> sequential ledger -> workflow valida
   assert.equal(driftRes1.driftDetected, true);
   assert.equal(driftRes2.driftDetected, true);
   assert.equal(forgeApi._created.driftCommentsPosted.length, 1, "Concurrent drift webhooks MUST post exactly 1 Jira alert comment");
+
+  // 6a. Episode-based drift deduplication: revert FIN-10 back to sealed state -> clears episode,
+  //     then mutate to the EXACT SAME fixVersion again -> MUST fire a fresh drift alert!
+  db["FIN-10"].raw.fields.fixVersions = [{ name: "v2.4.0" }];
+  const revertedRes = await handlePostSealDriftEvent("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
+  assert.equal(revertedRes.driftDetected, false);
+  db["FIN-10"].raw.fields.fixVersions = [{ name: "v2.5.0-unreviewed" }];
+  const secondEpisode = await handlePostSealDriftEvent("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
+  assert.equal(secondEpisode.driftDetected, true);
+  assert.equal(secondEpisode.event.inserted, true, "New drift episode after returning to sealed state MUST alert again");
+  assert.equal(forgeApi._created.driftCommentsPosted.length, 2);
 
   const postDriftUi = await evaluateIssueWithLedger("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
   assert.equal(postDriftUi.evaluation.effectiveVerdict, "DRIFT_DETECTED_POST_SEAL");

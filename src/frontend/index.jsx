@@ -284,13 +284,21 @@ function IssueClearancePanel({ issueKey }) {
           </SectionMessage>
         )}
 
-        {drift?.driftDetected && (
-          <SectionMessage title="Post-Seal Evidence Drift Detected" appearance="warning">
-            <Text>
-              {`This issue changed after its last Forge SQL ML-DSA-65 seal (${drift.sealedEvidenceHash?.slice(0, 12)}… → ${drift.currentEvidenceHash?.slice(0, 12)}…). Re-verify controls and record a fresh quantum-safe attestation before release.`}
-            </Text>
-          </SectionMessage>
-        )}
+        {drift?.driftDetected && (() => {
+          const policyMismatch = Boolean(data?.latestAttestation?.policy_pack && ev?.policyPack && data.latestAttestation.policy_pack !== ev.policyPack);
+          return (
+            <SectionMessage
+              title={policyMismatch ? `Policy Pack Mismatch — Re-Seal Required (${ev.policyPack})` : "Post-Seal Evidence Drift Detected"}
+              appearance="warning"
+            >
+              <Text>
+                {policyMismatch
+                  ? `Sealed under ${data.latestAttestation.policy_pack} (${drift.sealedEvidenceHash?.slice(0, 12)}…), now evaluating under ${ev.policyPack} (${drift.currentEvidenceHash?.slice(0, 12)}…). Record a fresh ML-DSA-65 seal under this policy pack before release.`
+                  : `This issue changed after its last Forge SQL ML-DSA-65 seal (${drift.sealedEvidenceHash?.slice(0, 12)}… → ${drift.currentEvidenceHash?.slice(0, 12)}…). Re-verify controls and record a fresh quantum-safe attestation before release.`}
+              </Text>
+            </SectionMessage>
+          );
+        })()}
 
         {loadError && (
           <SectionMessage title="Audit Error" appearance="error">

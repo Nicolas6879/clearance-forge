@@ -200,17 +200,18 @@ const NEGATIVE_EMOJI_RE = /[👎❌🚫⛔❗]/u;
 const ALLOWED_APPROVAL_FRAGMENTS = [
   /\b(?:peer\s+reviewed|code\s+reviewed|security\s+reviewed|reviewed|checked|verified)\b/gi,
   /\b(?:approved|lgtm|sign[- ]?off|signed\s+off|clearance\s+granted|aprobado|visto\s+bueno)\b/gi,
-  /\b(?:for|to)\s+(?:(?:production|prod)\s+(?:release|deployment|deploy)|production|prod|release|deployment|deploy|merge|ship|shipping|go[- ]?live)\b/gi,
-  /\b(?:production|prod)\s+(?:release|deployment|deploy)\b/gi,
+  /\b(?:for|to)\s+(?:the\s+)?(?:(?:production|prod)\s+(?:release|deployment|deploy)|production|prod|release|deployment|deploy|merge|ship|shipping|go[- ]?live)(?:\s+v?\d+(?:\.\d+)*)?\b/gi,
+  /\b(?:production|prod)\s+(?:release|deployment|deploy)(?:\s+v?\d+(?:\.\d+)*)?\b/gi,
+  /\bper\s+(?:sop|spec|rfc|adr|doc|ticket)[-\s]?[a-z0-9._-]+\b/gi,
   /\b(?:with\s+|without\s+)?(?:no|zero)\s+(?:open\s+|remaining\s+|known\s+)?(?:blockers?|issues?|concerns?|objections?|problems?|regressions?|errors?|defects?|failures?)\b/gi,
   /\bwithout\s+(?:any\s+)?(?:blockers?|issues?|concerns?|objections?|problems?|errors?)\b/gi,
   /\bafter\s+(?:uat|qa|ci|regression|tests?|testing|verification)\s+(?:passed|verified|signed|green|completed)\b/gi,
   /\b(?:all\s+)?(?:tests?|ci|qa|uat|regression|checks?)\s+(?:are\s+|is\s+)?(?:passing|passed|green|verified|signed|clean|ok|not\s+failing)\b/gi,
   /\b(?:not\s+broken|ready\s+(?:to|for)\s+(?:ship|release|deploy|merge|production|prod)|ship\s+it|good\s+to\s+go|looks\s+good(?:\s+to\s+me)?)\b/gi,
   /\b(?:by\s+(?:myself|security|qa|release\s+board|change\s+board|ciso))\b/gi,
-  /\b(?:initially|found|clean|great\s+work|nice\s+work|thanks|thank\s+you)\b/gi,
+  /\b(?:clean|merged|great\s+work(?:\s+team)?|nice\s+work(?:\s+team)?|thanks(?:\s+team)?|thank\s+you|cheers|team|found)\b/gi,
   /\b(?:para\s+producci[oó]n|sin\s+(?:bloqueadores?|objeciones?|problemas?|errores?)|pruebas?\s+aprobadas?|listo\s+para\s+producci[oó]n)\b/gi,
-  /\b(?:and|y|con|with|ok|yes|si|sí)\b/gi
+  /\b(?:and|y|con|with|the|ok|yes|si|sí)\b/gi
 ];
 
 /**
@@ -263,19 +264,19 @@ export function classifyReviewComment(commentText) {
   // 3. WHITELIST CHECK: strip every strictly-allowed benign approval fragment from raw text.
   //    If ANY unrecognized word/condition remains (e.g. "once CI is green", "(conditionally)",
   //    "needs another review", "waiting on legal", "except the CVE", "sandbox only", "Sike"),
-  //    fail closed as REJECTED (never APPROVED)!
+  //    fail closed as NEUTRAL (does NOT approve, and does NOT falsely veto another reviewer's valid approval!).
   let residual = raw;
   for (const pattern of ALLOWED_APPROVAL_FRAGMENTS) {
     residual = residual.replace(pattern, " ");
   }
-  // Remove punctuation, standard positive emojis, and whitespace
+  // Remove punctuation, markdown emphasis (* _ ~ `), standard positive emojis, and whitespace
   residual = residual
-    .replace(/[✅👍🚀🎉.,:;!?&()[\]{}"'’\-–—/+]/gu, " ")
+    .replace(/[✅👍🚀🎉.,:;!?&()[\]{}"'’\-–—/+*_~`]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
 
   if (residual.length > 0) {
-    return "REJECTED";
+    return "NEUTRAL";
   }
 
   return "APPROVED";

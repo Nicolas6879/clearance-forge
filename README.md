@@ -33,6 +33,14 @@ Teams still audit releases manually in spreadsheets—and when someone quietly e
 
 ---
 
+## Live Production Screenshots (Atlassian Cloud · `FIN-4` · Teamwork Graph Live)
+
+| `APPROVED 100/100` · Live Teamwork Graph (`[TWG]`) + 2-Human SoD | Policy Change / Drift Detection (`DRIFT DETECTED POST SEAL` · `RE-SEAL REQUIRED`) |
+| :---: | :---: |
+| ![CLEARANCE Live Approved with Teamwork Graph](./docs/live-approved-twg.jpg) | ![CLEARANCE Live Post-Seal Drift Detection](./docs/live-drift-reseal.png) |
+
+---
+
 ## Architecture (100% Runs on Atlassian — Zero External Egress)
 
 ![CLEARANCE System Architecture](./docs/clearance-architecture.svg)
