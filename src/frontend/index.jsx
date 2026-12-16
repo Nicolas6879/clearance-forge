@@ -278,6 +278,12 @@ function IssueClearancePanel({ issueKey }) {
           </SectionMessage>
         )}
 
+        {data?.ledgerHint && (
+          <SectionMessage title="Seal label found, but no ledger record here" appearance="warning">
+            <Text>{data.ledgerHint.note}</Text>
+          </SectionMessage>
+        )}
+
         {data?.ledgerUnavailable && (
           <SectionMessage title="Forge SQL Audit Ledger Unavailable (Fail-Closed)" appearance="error">
             <Text>{`Could not read attestation ledger (${data.ledgerError || "SQL error"}). Drift status cannot be assumed unsealed until the ledger responds.`}</Text>

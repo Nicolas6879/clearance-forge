@@ -16,7 +16,7 @@ This file documents the invariants, architecture boundaries, and verification co
 npm run verify
 ```
 Runs:
-- `npm test` — `34/34` deterministic & adversarial security tests (cross-clause negation, 404 specs, concurrent triple-click ledger safety, RBAC, PQC key anchoring, fail-closed SQL, offline record recomputation, XSS escaping).
+- `npm test` — `35/35` deterministic & adversarial security tests (cross-clause negation, 404 specs, concurrent triple-click ledger safety, RBAC, PQC key anchoring, fail-closed SQL, offline record recomputation, XSS escaping).
 - `npm run harness:manifest` — `14/14` Codegeist 2026 flagship manifest & `SKILL.md` compliance checks.
 - `npm run harness:scenarios` — `6/6` end-to-end regulated industry scenarios (Fintech PCI/SOC2, HealthTech HIPAA/FDA, ISO-27001, Tamper/Forgery, Post-Seal Drift).
 - `npm run harness:seal` — Independent offline zero-trust verifier (`SHA3-256` field recomputation + NIST FIPS 204 `ML-DSA-65` + pinned site key fingerprint).

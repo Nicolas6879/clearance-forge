@@ -821,6 +821,24 @@ test("gate/P1: validateReleaseTransition blocks a CONDITIONAL sealed record (onl
   );
 });
 
+test("orchestrator: label-only seal claim (other installation's ledger) is a hint, never a verdict change", async () => {
+  const sql = createMockSql();
+  const db = makeIssuesFixture();
+  db["FIN-10"].raw.fields.labels = ["pci-scope", "clearance-sealed"];
+  const forgeApi = createMockForgeApi(db, { twgEnabled: false });
+  const ev = await evaluateIssueWithLedger("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
+  assert.equal(ev.drift.status, "UNSEALED", "drift is still computed from the local ledger only");
+  assert.equal(ev.drift.sealed, false);
+  assert.equal(ev.evaluation.effectiveVerdict, "APPROVED");
+  assert.equal(ev.ledgerHint.labelClaims, "clearance-sealed");
+  assert.equal(ev.ledgerHint.verifiedHere, false);
+  assert.match(ev.ledgerHint.note, /not proof/);
+
+  db["FIN-10"].raw.fields.labels = ["pci-scope"];
+  const plain = await evaluateIssueWithLedger("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
+  assert.equal(plain.ledgerHint, null, "no label, no hint");
+});
+
 test("actions/P1: explicit issueKey wins for reads, writes refuse a page/request mismatch, actor is deterministic", async () => {
   assert.equal(extractActor({}, { accountId: "acc-invoker" }), "acc-invoker");
   assert.equal(extractActor({ context: { accountId: "acc-ctx" } }), "acc-ctx");

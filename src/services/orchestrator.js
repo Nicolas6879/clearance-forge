@@ -56,6 +56,21 @@ export async function evaluateIssueWithLedger(
     ? { sealed: false, driftDetected: false, status: "LEDGER_UNAVAILABLE", error: ledgerError }
     : detectPostSealDrift(evidenceHash, latestAttestation);
 
+  // Forge SQL is per installation (Jira and Confluence each have their own ledger). When this installation has
+  // no record but the ticket carries a CLEARANCE label, say so instead of a bare "UNSEALED". Informational only:
+  // labels are editable by anyone, so this NEVER changes `drift`, the verdict or the workflow gate.
+  const labelsLower = (changeContext.issue.labels || []).map((l) => String(l).toLowerCase());
+  const labelClaim = labelsLower.includes("clearance-drift-detected")
+    ? "clearance-drift-detected"
+    : (labelsLower.includes("clearance-sealed") ? "clearance-sealed" : null);
+  const ledgerHint = !ledgerError && !latestAttestation && labelClaim
+    ? {
+        labelClaims: labelClaim,
+        verifiedHere: false,
+        note: `The ticket carries the '${labelClaim}' label, but this installation's ledger has no record for it. Forge SQL is per installation: the ledger lives in the Jira installation. Open the CLEARANCE panel in Jira to verify the seal. This label is not proof.`
+      }
+    : null;
+
   const effectiveVerdict = ledgerError
     ? "LEDGER_UNAVAILABLE"
     : (drift.driftDetected ? "DRIFT_DETECTED_POST_SEAL" : evaluation.verdict);
@@ -84,6 +99,7 @@ export async function evaluateIssueWithLedger(
     },
     evidenceHash,
     drift,
+    ledgerHint,
     latestAttestation,
     graph: changeContext.graph,
     availablePolicies: Object.values(POLICY_PACKS).map((p) => ({ id: p.id, name: p.name, industry: p.industry }))
