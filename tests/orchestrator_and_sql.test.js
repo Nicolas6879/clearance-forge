@@ -821,7 +821,7 @@ test("gate/P1: validateReleaseTransition blocks a CONDITIONAL sealed record (onl
   );
 });
 
-test("actions/P1: Rovo action identity and issueKey come from deterministic context (payload.context), not LLM inputs", () => {
+test("actions/P1: explicit issueKey wins for reads, writes refuse a page/request mismatch, actor is deterministic", async () => {
   assert.equal(extractActor({}, { accountId: "acc-invoker" }), "acc-invoker");
   assert.equal(extractActor({ context: { accountId: "acc-ctx" } }), "acc-ctx");
   assert.equal(extractActor({ principal: { accountId: "acc-principal" } }), "acc-principal");
@@ -831,10 +831,23 @@ test("actions/P1: Rovo action identity and issueKey come from deterministic cont
     { issueKey: "FIN-99", projectKey: "ZZZ", context: { cloudId: "cloud-9", jira: { issueKey: "FIN-10", projectKey: "FIN" } } },
     { accountId: "acc-invoker" }
   );
-  assert.equal(target.issueKey, "FIN-10", "Deterministic Jira context MUST win over LLM-dictated issueKey");
-  assert.equal(target.projectKey, "FIN");
+  assert.equal(target.issueKey, "FIN-99", "Read actions: an explicit issueKey wins over the open page");
+  assert.equal(target.contextIssueKey, "FIN-10");
+  assert.equal(target.issueConflict, true, "Page context and requested key disagree -> flagged");
+  assert.equal(target.projectKey, "ZZZ");
+  const onPage = resolveActionTarget({ context: { jira: { issueKey: "FIN-10", projectKey: "FIN" } } });
+  assert.equal(onPage.issueKey, "FIN-10", "No explicit key -> the open ticket is used");
+  assert.equal(onPage.issueConflict, false);
   assert.equal(target.cloudId, "cloud-9");
   assert.equal(target.actor, "acc-invoker");
+
+  const mod = await import("../src/index.js");
+  const refused = await mod.recordAuditAttestationAction(
+    { issueKey: "FIN-4", rationale: "x", context: { jira: { issueKey: "FIN-1" } } },
+    { accountId: "acc-invoker" }
+  );
+  assert.equal(refused.ok, false, "Write action refuses when page and requested ticket differ");
+  assert.match(refused.error, /viewing FIN-1.*FIN-4/);
 
   const fallback = resolveActionTarget({ issueKey: "FIN-7" });
   assert.equal(fallback.issueKey, "FIN-7", "Single-event (legacy) calls still read inputs.issueKey");

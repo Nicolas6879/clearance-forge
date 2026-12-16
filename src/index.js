@@ -23,7 +23,9 @@ function extractActionInputs(event) {
  * - payload = the LLM-dictated inputs (issueKey, projectKey, policyPack, ...) plus `payload.context`
  *   carrying the DETERMINISTIC Jira/cloud context ({ cloudId, moduleKey, jira: { issueKey, projectKey } }).
  * - context.accountId = the user who invoked the agent.
- * Deterministic context wins over LLM-dictated inputs. Single-event calls remain supported.
+ * Read actions: an explicit issueKey wins, the open page is the fallback. The write action
+ * (record-audit-attestation) refuses when the two disagree, so an injected or mistaken key can never seal
+ * a ticket other than the one the user is looking at. Actor always comes from context.accountId.
  */
 export function extractActor(payload, context = null) {
   return context?.accountId || payload?.context?.accountId || payload?.principal?.accountId || "rovo-agent-actor";
@@ -35,9 +37,19 @@ export function extractCloudId(payload, context = null) {
 
 export function resolveActionTarget(payload, context = null) {
   const inputs = extractActionInputs(payload);
+  const ctxIssue = payload?.context?.jira?.issueKey || null;
+  const ctxProject = payload?.context?.jira?.projectKey || null;
+  const reqIssue = inputs.issueKey || null;
+  const reqProject = inputs.projectKey || null;
   return {
-    issueKey: payload?.context?.jira?.issueKey || inputs.issueKey || null,
-    projectKey: payload?.context?.jira?.projectKey || inputs.projectKey || null,
+    // Read-only actions: the ticket the user explicitly asked for wins; the open page is the fallback
+    // ("check this ticket"). Result payloads echo the issue key, so a mismatch is always visible.
+    issueKey: reqIssue || ctxIssue,
+    projectKey: reqProject || ctxProject,
+    // Write actions use these: the deterministic page context wins over LLM-dictated input.
+    contextIssueKey: ctxIssue,
+    // True when the user is on one ticket but the model asked about another.
+    issueConflict: Boolean(ctxIssue && reqIssue && ctxIssue !== reqIssue),
     actor: extractActor(payload, context),
     cloudId: extractCloudId(payload, context)
   };
@@ -185,8 +197,14 @@ export async function traceContextGraphAction(payload, context = null) {
 export async function recordAuditAttestationAction(payload, context = null) {
   const inputs = extractActionInputs(payload);
   const target = resolveActionTarget(payload, context);
+  if (target.issueConflict) {
+    return {
+      ok: false,
+      error: `Refusing to seal: you are viewing ${target.contextIssueKey} but the request names ${inputs.issueKey}. Open ${inputs.issueKey} and ask again, so the attestation is recorded on the ticket you are actually looking at.`
+    };
+  }
   try {
-    return await sealIssueAttestation(target.issueKey, {
+    return await sealIssueAttestation(target.contextIssueKey || target.issueKey, {
       policyPack: inputs.policyPack || null,
       rationale: inputs.rationale || "",
       attestedBy: target.actor,
