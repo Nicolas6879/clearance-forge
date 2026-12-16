@@ -10,6 +10,7 @@ import {
   appendAttestation,
   attachDossierToLatestAttestation,
   clearOpenDriftEvents,
+  deleteDriftEvent,
   getLatestAttestation,
   getProjectLedger,
   getProjectPolicySettings,
@@ -511,8 +512,12 @@ export async function handlePostSealDriftEvent(
       },
       sqlClient
     );
-    const jiraActions = evt.inserted
-      ? await applyDriftActionToJira(
+    let jiraActions = { labelAdded: false, commentPosted: false, deduplicated: true };
+    let retryScheduled = false;
+    if (evt.inserted) {
+      let enforcementError = null;
+      try {
+        jiraActions = await applyDriftActionToJira(
           {
             issueKey: report.issueKey,
             sealedEvidenceHash: report.drift.sealedEvidenceHash,
@@ -521,9 +526,27 @@ export async function handlePostSealDriftEvent(
             existingComments: report.issueContext?.comments || []
           },
           forgeApi
-        )
-      : { labelAdded: false, commentPosted: false, deduplicated: true };
-    return { checked: true, sealed: true, driftDetected: true, event: evt, jiraActions };
+        );
+      } catch (err) {
+        enforcementError = err;
+        jiraActions = { labelAdded: false, commentPosted: false, complete: false, error: String(err?.message || err).slice(0, 160) };
+      }
+      // The episode row is the dedupe key, so if Jira enforcement did not fully land, drop it: the next
+      // Jira trigger (or UI refresh) re-detects the drift and retries instead of leaving it silently unalerted.
+      // Already-present label/comment are detected by the apply step, so a retry never duplicates them.
+      if (enforcementError || jiraActions.complete === false) {
+        await deleteDriftEvent(
+          {
+            issueKey: report.issueKey,
+            sealedEvidenceHash: report.drift.sealedEvidenceHash,
+            currentEvidenceHash: report.drift.currentEvidenceHash
+          },
+          sqlClient
+        ).catch(() => null);
+        retryScheduled = true;
+      }
+    }
+    return { checked: true, sealed: true, driftDetected: true, event: evt, jiraActions, retryScheduled };
   }
   // Issue reverted back to its exact sealed evidence hash:
   // 1) Clear open drift episodes in SQL so any FUTURE recurrence of the same edit alerts again!

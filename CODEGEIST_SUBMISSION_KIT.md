@@ -54,7 +54,7 @@ In **Financial Services (PCI-DSS v4.0 / SOC2 Type II)**, **Healthcare & Life Sci
 
 ## Verification Metrics (Synced with CI)
 
-- `npm test`: **33/33** deterministic & adversarial security tests passing
+- `npm test`: **34/34** deterministic & adversarial security tests passing
 - `npm run harness:manifest`: **14/14** Codegeist 2026 flagship checks passing
 - `npm run harness:scenarios`: **6/6** Fintech / HealthTech / ISO-27001 / PQC Forgery / Post-Seal Drift scenarios passing
 - `npm run harness:seal`: Independent offline NIST FIPS 204 `ML-DSA-65` verifier passing

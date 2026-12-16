@@ -593,6 +593,20 @@ export async function recordDriftEvent(
   }
 }
 
+/**
+ * Removes ONE drift episode row (exact issue + sealed hash + current hash) so the next Jira trigger retries
+ * enforcement when the label/comment write failed after the episode had been recorded.
+ */
+export async function deleteDriftEvent({ issueKey, sealedEvidenceHash, currentEvidenceHash }, sqlClient = null) {
+  await ensureSchema(sqlClient);
+  const client = sqlClient || (await getForgeSql()).sql;
+  await client
+    .prepare("DELETE FROM clearance_drift_events_v2 WHERE issue_key = ? AND sealed_evidence_hash = ? AND current_evidence_hash = ?")
+    .bindParams(String(issueKey).toUpperCase(), sealedEvidenceHash, currentEvidenceHash)
+    .execute();
+  return { deleted: true };
+}
+
 export async function clearOpenDriftEvents(issueKey, sqlClient = null) {
   await ensureSchema(sqlClient);
   const client = sqlClient || (await getForgeSql()).sql;

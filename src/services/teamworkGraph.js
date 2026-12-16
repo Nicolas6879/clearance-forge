@@ -657,9 +657,10 @@ export async function applyDriftActionToJira(
   forgeApi = null
 ) {
   const { client, route } = await resolveClientAndRoute(forgeApi, { useApp: true });
-  const actions = { labelAdded: false, commentPosted: false };
+  const actions = { labelAdded: false, commentPosted: false, labelPresent: false, commentPresent: false, complete: false };
 
   const hasLabel = existingLabels.some((l) => String(l).toLowerCase() === "clearance-drift-detected");
+  actions.labelPresent = hasLabel;
   if (!hasLabel) {
     const res = await client
       .requestJira(route`/rest/api/3/issue/${issueKey}`, {
@@ -678,6 +679,7 @@ export async function applyDriftActionToJira(
   const shortCur = String(currentEvidenceHash || "").slice(0, 14);
   const shortOld = String(sealedEvidenceHash || "").slice(0, 14);
   const alreadyCommented = existingComments.some((c) => JSON.stringify(c.body || "").includes(shortCur));
+  actions.commentPresent = alreadyCommented;
   if (!alreadyCommented && shortCur) {
     const alertText = `[CLEARANCE DRIFT ALERT] Post-Seal Evidence Drift detected on ${issueKey}. Sealed SHA3-256 fingerprint (${shortOld}…) no longer matches live Jira/Confluence state (${shortCur}…). Release transition is blocked until controls are re-verified and a fresh NIST FIPS 204 ML-DSA-65 attestation is sealed.`;
     const res = await client
@@ -696,6 +698,8 @@ export async function applyDriftActionToJira(
     actions.commentPosted = Boolean(res?.ok);
   }
 
+  // Enforcement is complete only when BOTH the label and the alert comment exist (newly written or already present).
+  actions.complete = (actions.labelAdded || actions.labelPresent) && (actions.commentPosted || actions.commentPresent || !shortCur);
   return actions;
 }
 

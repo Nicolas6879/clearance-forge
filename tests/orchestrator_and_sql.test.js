@@ -139,6 +139,14 @@ function createMockSql() {
             }
             return { rows: [] };
           }
+          if (q.startsWith("DELETE FROM CLEARANCE_DRIFT_EVENTS_V2 WHERE ISSUE_KEY = ? AND SEALED_EVIDENCE_HASH = ?")) {
+            const [k, sealedH, currentH] = params;
+            for (let i = driftEvents.length - 1; i >= 0; i--) {
+              const d = driftEvents[i];
+              if (d.issue_key === k && d.sealed_evidence_hash === sealedH && d.current_evidence_hash === currentH) driftEvents.splice(i, 1);
+            }
+            return { rows: [] };
+          }
           if (q.startsWith("DELETE FROM CLEARANCE_DRIFT_EVENTS_V2 WHERE ISSUE_KEY = ?")) {
             const targetKey = params[0];
             for (let i = driftEvents.length - 1; i >= 0; i--) {
@@ -168,8 +176,9 @@ function createMockSql() {
 
 function createMockForgeApi(
   issuesDb,
-  { twgEnabled = true, twgGraphqlError = false, isProjectAdmin = true, confluencePagesDb = null } = {}
+  { twgEnabled = true, twgGraphqlError = false, isProjectAdmin = true, confluencePagesDb = null, failJiraWrites = 0 } = {}
 ) {
+  let jiraWritesToFail = failJiraWrites;
   const remoteLinksCreated = [];
   const confluencePagesCreated = [];
   const driftLabelsAdded = [];
@@ -271,6 +280,10 @@ function createMockForgeApi(
       if (pathStr.includes("/remotelink") && opts.method === "POST") {
         remoteLinksCreated.push({ path: pathStr, body: JSON.parse(opts.body) });
         return { ok: true, status: 201, async json() { return { id: 999 }; } };
+      }
+      if (jiraWritesToFail > 0 && (opts.method === "PUT" || (opts.method === "POST" && pathStr.includes("/comment")))) {
+        jiraWritesToFail -= 1;
+        return { ok: false, status: 503, async json() { return {}; } };
       }
       if (pathStr.includes("/comment") && opts.method === "POST") {
         driftCommentsPosted.push({ path: pathStr, body: JSON.parse(opts.body) });
@@ -843,4 +856,33 @@ test("security/P1: validateReleaseTransition fails CLOSED when Forge SQL ledger 
   const gate = await validateReleaseTransition("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: brokenSql });
   assert.equal(gate.result, false);
   assert.match(gate.errorMessage, /FAIL-CLOSED/i);
+});
+
+test("drift: failed Jira enforcement drops the episode so the next trigger retries (no silent unalerted drift, no duplicate comment)", async () => {
+  const db = makeIssuesFixture();
+  const sql = createMockSql();
+  // The first 3 Jira writes fail with HTTP 503: the seal label PUT (swallowed), then drift label PUT + comment POST
+  const forgeApi = createMockForgeApi(db, { failJiraWrites: 3 });
+  const sealed = await sealIssueAttestation("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql, attestedBy: "acc-sec" });
+  assert.equal(sealed.ok, true);
+
+  db["FIN-10"].raw.fields.fixVersions = [{ name: "v9.9.9-silent-edit" }];
+
+  const first = await handlePostSealDriftEvent("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
+  assert.equal(first.driftDetected, true);
+  assert.equal(first.jiraActions.complete, false);
+  assert.equal(first.retryScheduled, true);
+  assert.equal(forgeApi._created.driftCommentsPosted.length, 0);
+  assert.equal(sql._state.driftEvents.length, 0, "Episode row must be removed so the drift is retried");
+
+  const second = await handlePostSealDriftEvent("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
+  assert.equal(second.driftDetected, true);
+  assert.equal(second.jiraActions.complete, true);
+  assert.equal(second.retryScheduled, false);
+  assert.equal(forgeApi._created.driftCommentsPosted.length, 1);
+  assert.equal(sql._state.driftEvents.length, 1);
+
+  const third = await handlePostSealDriftEvent("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
+  assert.equal(third.driftDetected, true);
+  assert.equal(forgeApi._created.driftCommentsPosted.length, 1, "Retry must never duplicate the alert comment");
 });
