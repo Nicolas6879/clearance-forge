@@ -174,7 +174,15 @@ Example configuration for a remote MCP client (adapt to your client's format):
 }
 ```
 
-**Step 3 (test).** Ask the client to call `check-release-clearance` with the issue key `FIN-4`. Expected: APPROVED 100/100. Then call it for `FIN-1`: BLOCKED 18/100.
+**Step 3 (test).** Ask the client to call `check-release-clearance` with the issue key `FIN-4`. Expected: APPROVED 100/100 with the six controls passing. Then call it for `FIN-2`: BLOCKED 64/100 (raw 78, capped by CTRL-02), or for `FIN-1`: BLOCKED 18/100. These match the Jira panel.
+
+**Known limitation: seal state through MCP.** Forge SQL creates one database per app installation, and your site has two installations (Jira and Confluence). In our own tests, calls through the MCP endpoint ran in the **Confluence** installation, which has its own empty ledger. As a result:
+
+- The verdict, score, controls and evidence hash are correct and identical to the Jira panel.
+- The seal state is not: `drift.status` can read `UNSEALED`, `list-project-readiness` can report `chainIntegrity.reason: EMPTY_LEDGER`, and `siteKeyFingerprint` differs from the Jira panel. When the ticket carries a `clearance-sealed` label, the response adds a `ledgerHint` that says so and points you to the Jira panel. The label is a hint, not proof: it never changes the verdict or the workflow gate.
+- Verify seals and the ledger chain in the Jira panel, the Command Center, or with the offline verifier (section 8), not through MCP.
+- Do not use the write tools (`record-audit-attestation`, `generate-compliance-dossier`) through MCP for the demo: a seal written there would go to a different ledger from the one the Jira panel and the workflow validator read. Seal from the Jira issue panel.
+
 
 Quick liveness check without any client (the endpoint must answer `401` with an OAuth `WWW-Authenticate` header and `invalid_token`; that proves the MCP server is up and requires OAuth 2.1):
 
@@ -190,7 +198,7 @@ Claude Code example (then authorize through `/mcp`):
 claude mcp add --transport http clearance-forge https://mcp.atlassian.com/forge/2bbf50aa-a1ea-4857-ba98-edeea3524e13
 ```
 
-If the tools do not appear, the admin step (Step 1) is missing or the client has not finished OAuth.
+If the tools do not appear, the admin step (Step 1) is missing or the client has not finished OAuth. If you can, enable the tools on both installations (Jira and Confluence) so the client works whichever one it reaches.
 
 ---
 

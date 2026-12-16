@@ -114,7 +114,7 @@ CLEARANCE exposes its 5 gate tools through the Atlassian MCP server (`clearance-
   - `generate-compliance-dossier` (write): creates or updates the Confluence Audit Dossier.
   - `list-project-readiness` (read): readiness for recent issues and ledger chain verification.
 
-See [JUDGES_GUIDE.md](./JUDGES_GUIDE.md) section 7 for a client configuration example.
+**Known limitation:** Forge SQL is per installation (Jira and Confluence each have their own ledger), and MCP calls ran in the Confluence installation in our tests. Verdict, score, controls and evidence hash match the Jira panel, but the seal state and ledger chain can read as unsealed or empty. Seal and verify from the Jira panel. Details in [JUDGES_GUIDE.md](./JUDGES_GUIDE.md) section 7, which also has a client configuration example.
 
 ---
 
