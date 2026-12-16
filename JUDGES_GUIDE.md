@@ -129,7 +129,9 @@ Expected result: an unsealed, drifted (`DRIFT_DETECTED_POST_SEAL`), or non-compl
 
 ## 6. Try the Rovo agent
 
-The agent is **Clearance Auditor**. Open Rovo Chat, select **Clearance Auditor**, and send these prompts exactly:
+The agent is **Clearance Auditor**. Open Rovo Chat, select **Clearance Auditor**, and send these prompts exactly.
+
+> Note: you will see **two** agents named "Clearance Auditor" (different icons, same app and description). This is expected: Forge registers the agent once per product installation (Jira and Confluence). Either one works and both call the same actions.
 
 1. `Check release clearance for FIN-4 and explain the score.`
 2. `Check release clearance for FIN-2. Why is it blocked?`
@@ -151,8 +153,8 @@ The MCP server is `clearance-mcp-server` (`rovo:mcp`). It exposes 5 tools:
 | `generate-compliance-dossier` | write | Creates or updates the Confluence Audit Dossier |
 | `list-project-readiness` | read | Lists readiness for recent issues and verifies the ledger chain |
 
-**Step 1 (site admin, required).** External MCP access is **off by default**. A Confluence/Jira site administrator must enable it:
-Atlassian Administration > Apps > Sites > `<your site>` > Connected apps > select **Clearance Regulatory Gate** > enable the tools.
+**Step 1 (site admin, required).** External MCP access is **off by default**. A site administrator must enable it per installation:
+Atlassian Administration > Apps > Sites > `<your site>` > Connected apps > search **Clearance** > expand it > **View app details** of the Jira installation > scroll to **TOOLS** > **Expose tools to MCP-compatible apps** > **Enable tools** > confirm. The status changes from `Disabled` to `Enabled`.
 
 **Step 2 (client).** Endpoint for this installation:
 `https://mcp.atlassian.com/forge/2bbf50aa-a1ea-4857-ba98-edeea3524e13`
@@ -174,6 +176,20 @@ Example configuration for a remote MCP client (adapt to your client's format):
 
 **Step 3 (test).** Ask the client to call `check-release-clearance` with the issue key `FIN-4`. Expected: APPROVED 100/100. Then call it for `FIN-1`: BLOCKED 18/100.
 
+Quick liveness check without any client (the endpoint must answer `401` with an OAuth `WWW-Authenticate` header and `invalid_token`; that proves the MCP server is up and requires OAuth 2.1):
+
+```bash
+curl -i -X POST https://mcp.atlassian.com/forge/2bbf50aa-a1ea-4857-ba98-edeea3524e13 \
+  -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"probe","version":"0"}}}'
+```
+
+Claude Code example (then authorize through `/mcp`):
+
+```bash
+claude mcp add --transport http clearance-forge https://mcp.atlassian.com/forge/2bbf50aa-a1ea-4857-ba98-edeea3524e13
+```
+
 If the tools do not appear, the admin step (Step 1) is missing or the client has not finished OAuth.
 
 ---
@@ -190,7 +206,17 @@ node harness/verify-seal.mjs --record-b64 <base64 of the dossier record JSON> --
 ```
 
 - Copy the full command from the **Confluence Audit Dossier** page (the expandable macro). It already contains the record and the fingerprint.
-- Expected output: the script reports the verification result for the seal and the signature. Check that both pass. (Exact output wording is not captured in this guide; <TODO: paste a sample output from a real run>.)
+- Expected output: the script prints the verification result and exits `0`. For reference, `npm run harness:seal` (a self-contained demo record, not a live one) prints:
+
+```
+Algorithm   : ML-DSA-65 (NIST FIPS 204)
+PublicKey   : 1952 bytes | Signature: 3309 bytes
+[PASS] Full record hash recomputation + ML-DSA-65 + pinned FP : true
+[PASS] Tampered field (score 100->99) rejected offline        : true
+[PASS] Rogue/unpinned site public key rejected offline        : true
+```
+
+  With `--record-b64` on a real dossier it prints a JSON object with `"valid": true`.
 - Run the full local suite with `npm run verify`. It runs tests, manifest checks, the 6 scenarios, and the offline verifier. No network or credentials are needed.
 
 ---
