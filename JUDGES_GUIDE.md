@@ -28,7 +28,7 @@ Honest scope note: the Teamwork Graph enriches context and suggests related page
 2. Choose your site and approve the requested scopes.
 3. Confirm the app appears under **Apps** in the Jira project sidebar and in the Jira issue panel.
 
-Reference site used by the author (access for judges: `<TODO: confirm judges can access https://one-atlas-lsgu.atlassian.net>`): https://one-atlas-lsgu.atlassian.net, project `FIN` (Fintech Core), Confluence space `FIN`.
+The author's own demo site (`one-atlas-lsgu.atlassian.net`, project `FIN`, Confluence space `FIN`) is private and not open to judges. Install the app on your own Atlassian site with the link above and create the demo data with the seed script below.
 
 ---
 
