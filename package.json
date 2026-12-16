@@ -9,6 +9,7 @@
     "harness:manifest": "node harness/verify-manifest.mjs",
     "harness:scenarios": "node harness/run-audit-scenarios.mjs",
     "harness:seal": "node harness/verify-seal.mjs --demo",
+    "seed:demo": "node harness/seed-demo.mjs",
     "verify": "npm test && npm run harness:manifest && npm run harness:scenarios && npm run harness:seal"
   },
   "dependencies": {

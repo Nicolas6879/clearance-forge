@@ -18,12 +18,29 @@ function extractActionInputs(event) {
   return event?.payload || event?.context?.extension?.inputs || event?.inputs || event || {};
 }
 
-function extractActor(event) {
-  return event?.principal?.accountId || event?.context?.accountId || "rovo-agent-actor";
+/**
+ * Forge Rovo/MCP action handlers receive `(payload, context)`:
+ * - payload = the LLM-dictated inputs (issueKey, projectKey, policyPack, ...) plus `payload.context`
+ *   carrying the DETERMINISTIC Jira/cloud context ({ cloudId, moduleKey, jira: { issueKey, projectKey } }).
+ * - context.accountId = the user who invoked the agent.
+ * Deterministic context wins over LLM-dictated inputs. Single-event calls remain supported.
+ */
+export function extractActor(payload, context = null) {
+  return context?.accountId || payload?.context?.accountId || payload?.principal?.accountId || "rovo-agent-actor";
 }
 
-function extractCloudId(event) {
-  return event?.context?.cloudId || null;
+export function extractCloudId(payload, context = null) {
+  return payload?.context?.cloudId || context?.cloudId || null;
+}
+
+export function resolveActionTarget(payload, context = null) {
+  const inputs = extractActionInputs(payload);
+  return {
+    issueKey: payload?.context?.jira?.issueKey || inputs.issueKey || null,
+    projectKey: payload?.context?.jira?.projectKey || inputs.projectKey || null,
+    actor: extractActor(payload, context),
+    cloudId: extractCloudId(payload, context)
+  };
 }
 
 function formatErr(err) {
@@ -143,60 +160,64 @@ export async function workflowValidatorHandler({ issue, context }) {
 // ============================================================================
 // 3. Rovo Agent + Rovo Skill + Atlassian MCP (rovo:mcp) Action Handlers
 // ============================================================================
-export async function checkReleaseClearanceAction(event) {
-  const inputs = extractActionInputs(event);
+export async function checkReleaseClearanceAction(payload, context = null) {
+  const inputs = extractActionInputs(payload);
+  const target = resolveActionTarget(payload, context);
   try {
-    return await evaluateIssueWithLedger(inputs.issueKey, {
+    return await evaluateIssueWithLedger(target.issueKey, {
       policyPack: inputs.policyPack || null,
-      cloudId: extractCloudId(event)
+      cloudId: target.cloudId
     });
   } catch (err) {
     return { ok: false, error: err.message };
   }
 }
 
-export async function traceContextGraphAction(event) {
-  const inputs = extractActionInputs(event);
+export async function traceContextGraphAction(payload, context = null) {
+  const target = resolveActionTarget(payload, context);
   try {
-    return await traceIssueGraph(inputs.issueKey, { cloudId: extractCloudId(event) });
+    return await traceIssueGraph(target.issueKey, { cloudId: target.cloudId });
   } catch (err) {
     return { ok: false, error: err.message };
   }
 }
 
-export async function recordAuditAttestationAction(event) {
-  const inputs = extractActionInputs(event);
+export async function recordAuditAttestationAction(payload, context = null) {
+  const inputs = extractActionInputs(payload);
+  const target = resolveActionTarget(payload, context);
   try {
-    return await sealIssueAttestation(inputs.issueKey, {
+    return await sealIssueAttestation(target.issueKey, {
       policyPack: inputs.policyPack || null,
       rationale: inputs.rationale || "",
-      attestedBy: extractActor(event),
-      cloudId: extractCloudId(event)
+      attestedBy: target.actor,
+      cloudId: target.cloudId
     });
   } catch (err) {
     return { ok: false, error: formatErr(err) };
   }
 }
 
-export async function generateComplianceDossierAction(event) {
-  const inputs = extractActionInputs(event);
+export async function generateComplianceDossierAction(payload, context = null) {
+  const inputs = extractActionInputs(payload);
+  const target = resolveActionTarget(payload, context);
   try {
-    return await publishAuditDossierForIssue(inputs.issueKey, {
+    return await publishAuditDossierForIssue(target.issueKey, {
       spaceKey: inputs.spaceKey || null,
       policyPack: inputs.policyPack || null,
-      cloudId: extractCloudId(event)
+      cloudId: target.cloudId
     });
   } catch (err) {
     return { ok: false, error: err.message };
   }
 }
 
-export async function listProjectReadinessAction(event) {
-  const inputs = extractActionInputs(event);
+export async function listProjectReadinessAction(payload, context = null) {
+  const inputs = extractActionInputs(payload);
+  const target = resolveActionTarget(payload, context);
   try {
-    return await evaluateProjectReadiness(inputs.projectKey, {
+    return await evaluateProjectReadiness(target.projectKey, {
       policyPack: inputs.policyPack || null,
-      cloudId: extractCloudId(event)
+      cloudId: target.cloudId
     });
   } catch (err) {
     return { ok: false, error: err.message };

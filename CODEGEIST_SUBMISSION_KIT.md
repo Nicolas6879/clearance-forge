@@ -2,11 +2,12 @@
 
 **Hackathon:** Atlassian Codegeist 2026 — *"Build with context. Ship with confidence."*
 **Primary Category:** **Apps for Specialized Industries** *(\$15,000 / \$8,000 / \$5,000 USD)*
-**Bonus Tracks Selected (4 Doors to Win — \$1,500 USD each, 6 winners per track):**
+**Bonus Tracks Selected (3 Doors to Win — \$1,500 USD each, 6 winners per track):**
 1. **Best Agents (Rovo / Assignable Agents)** — `rovo:agent` + `rovo:skill` (`SKILL.md`) + 5 `action`s
 2. **Best App with Atlassian MCP** — `rovo:mcp` exposing all 5 compliance gate tools
 3. **Best Teamwork Graph Integration** — `/gateway/api/graphql/twg` (`read:graph:*` scopes) + live Confluence REST v2 verification
 *(Note: Per official Codegeist 2026 rules, a single submission may win at most 1 Primary Category Prize + 1 Bonus Prize.)*
+*(Note: "Best Marketplace published app" is a 4th bonus track that was NOT requested for this submission and is not listed above.)*
 **Deadline:** Tuesday, December 22, 2026 at 12:00 PM PT (3:00 PM Colombia)
 
 ---
@@ -15,7 +16,7 @@
 
 - **App Name:** `Clearance Regulatory Gate`
 - **Forge App ID:** `ari:cloud:ecosystem::app/2bbf50aa-a1ea-4857-ba98-edeea3524e13`
-- **Runs on Atlassian Eligibility:** Officially verified eligible (`0` external egress URLs, `forge lint`: `0 errors, 0 warnings`)
+- **Zero External Egress:** Zero external egress (no permissions.external in manifest.yml)
 - **Live Atlassian Enterprise Demo Site:** `https://one-atlas-lsgu.atlassian.net` (Jira + Confluence + Rovo installed in `production`)
 - **Live Demo Project (`FIN` — Fintech Core):**
   - Issues (`FIN-1` Blocked, `FIN-2` Self-Approved SoD, `FIN-3` Negation Guard, `FIN-4` 2-Human Approved 100/100 + ML-DSA-65 Sealed): `https://one-atlas-lsgu.atlassian.net/browse/FIN-4`
@@ -23,6 +24,14 @@
   - **Confluence Audit Dossiers Space (`FIN`):** `https://one-atlas-lsgu.atlassian.net/wiki/spaces/FIN`
 - **Developer Console (Enable 1-Click Share Link for Judges):** `https://developer.atlassian.com/console/myapps/2bbf50aa-a1ea-4857-ba98-edeea3524e13/manage/distribution`
 - **Public GitHub Repo:** `https://github.com/Nicolas6879/clearance-forge`
+
+---
+
+## Judge Access & Instructions
+
+- **Full judge guide (install, demo data, 5-minute test script, Rovo, MCP, offline seal check):** [`JUDGES_GUIDE.md`](./JUDGES_GUIDE.md)
+- **Install link for judges:** `<TODO: INSTALL_LINK from Developer Console > Distribution > Start sharing>`
+- **Prerequisites:** Jira + Confluence + Rovo on one site, a company-managed project, and two user accounts to test Separation of Duties.
 
 ---
 
@@ -45,10 +54,15 @@ In **Financial Services (PCI-DSS v4.0 / SOC2 Type II)**, **Healthcare & Life Sci
 
 ## Verification Metrics (Synced with CI)
 
-- `npm test`: **24/24** deterministic & adversarial security tests passing
+- `npm test`: **33/33** deterministic & adversarial security tests passing
 - `npm run harness:manifest`: **14/14** Codegeist 2026 flagship checks passing
 - `npm run harness:scenarios`: **6/6** Fintech / HealthTech / ISO-27001 / PQC Forgery / Post-Seal Drift scenarios passing
 - `npm run harness:seal`: Independent offline NIST FIPS 204 `ML-DSA-65` verifier passing
+
+### Scope Note (Teamwork Graph)
+
+- The Teamwork Graph is consumed (`atlassianUserRecentlyViewed`) for context and suggestions only.
+- The verdict is deterministic and computed over Jira data and Confluence REST v2 page checks (`HTTP 200`, `status = current`).
 
 ---
 
@@ -58,4 +72,4 @@ In **Financial Services (PCI-DSS v4.0 / SOC2 Type II)**, **Healthcare & Life Sci
 2. **0:25–1:05 (Real 2-User Separation of Duties → `APPROVED 100/100` & Sequential ML-DSA-65 Seal):** Show a 2nd independent reviewer approving the change with a verified Confluence SOP linked → score jumps to **`100/100 · APPROVED`**. Click **Seal (ML-DSA-65)** → live `#1` sequential `SHA3-256` + `NIST FIPS 204 ML-DSA-65` seal recorded in **Forge SQL**.
 3. **1:05–1:45 (Offline-Verifiable Confluence Audit Dossier + Post-Seal Drift + Physical Workflow Block):** Click **Publish Dossier** → open the generated Confluence page in the compliance space showing the 6-control scorecard + expandable full ML-DSA-65 offline verify command. Edit the Jira ticket description or Fix Version → watch **CLEARANCE automatically tag `clearance-drift-detected`, post `[CLEARANCE DRIFT ALERT]`, show the amber drift banner, and block the `Done` workflow transition!**
 4. **1:45–2:20 (Clearance Command Center):** Open **Clearance Command Center** → show Policy Pack switcher, Confluence Space selector, project-wide KPIs, and green **Forge SQL Quantum-Safe Ledger Integrity: VERIFIED (`ML-DSA-65 FIPS 204`)** banner with contiguous `#1, #2, #3` records.
-5. **2:20–3:00 (Rovo Agent + `rovo:skill` + `rovo:mcp` + Offline Verifier):** Invoke **Clearance Auditor** in Rovo Chat (`check-release-clearance` + `trace-context-graph`), then run `npm run verify` (`22/22` tests, `14/14` manifest checks, `6/6` scenarios, offline `verify-seal.mjs`) & show green GitHub Actions CI!
+5. **2:20–2:45 (25-second MCP demo):** Show an external MCP client or Rovo Studio calling `check-release-clearance` on `FIN-4` and returning `APPROVED 100/100`.

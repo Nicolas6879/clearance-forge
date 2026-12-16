@@ -1,3 +1,5 @@
+> **For judges:** see [JUDGES_GUIDE.md](./JUDGES_GUIDE.md) (install, demo data, 5-minute test script, Rovo, MCP, offline seal check).
+
 <p align="left">
   <img src="./docs/clearance-logo.svg" alt="CLEARANCE Logo" width="460" />
 </p>
@@ -92,10 +94,27 @@ Run the complete test suite + manifest compliance harness + 6 regulated industry
 npm run verify
 ```
 
-- `npm test` — `24/24` passing deterministic & adversarial security tests (`tests/policies_and_crypto.test.js` + `tests/orchestrator_and_sql.test.js`) covering cross-clause negation attacks (`NOT approved / I reject`, `Is this approved? Not yet.`, `LGTM but tests are failing`, `Approved, no blockers`), broken 404 Confluence links, concurrent triple-click Forge SQL race safety, `ADMINISTER_PROJECTS` RBAC enforcement, PQC site key anchoring, fail-closed SQL reads, low-entropy waiver rejection, identity-invariant trigger vs. panel hashing, GraphQL error honesty, workflow validator gating, smart Confluence space routing, and XSS escaping.
+- `npm test` — `33/33` passing deterministic & adversarial security tests (`tests/policies_and_crypto.test.js` + `tests/orchestrator_and_sql.test.js`) covering cross-clause negation attacks (`NOT approved / I reject`, `Is this approved? Not yet.`, `LGTM but tests are failing`, `Approved, no blockers`), broken 404 Confluence links, concurrent triple-click Forge SQL race safety, `ADMINISTER_PROJECTS` RBAC enforcement, PQC site key anchoring, fail-closed SQL reads, low-entropy waiver rejection, identity-invariant trigger vs. panel hashing, GraphQL error honesty, workflow validator gating, smart Confluence space routing, and XSS escaping.
 - `npm run harness:manifest` — Validates all `14/14` Codegeist 2026 flagship checks (`app.rovo`, `jira:workflowValidator`, `rovo:agent`, `rovo:skill` + `SKILL.md`, `rovo:mcp`, `sql`, `read:graph:*`, zero external egress, standalone `package.json`).
 - `npm run harness:scenarios` — Executes `6/6` Fintech / HealthTech / ISO-27001 / `ML-DSA-65` Forgery / Post-Seal Drift end-to-end scenarios.
 - `npm run harness:seal` — Runs the standalone offline NIST FIPS 204 `ML-DSA-65` verifier (`node harness/verify-seal.mjs --seal <hex> --sig <b64> --pub <b64>`), which works directly with the full cryptographic material embedded in every published Confluence Audit Dossier.
+
+---
+
+## Atlassian MCP (`rovo:mcp`)
+
+CLEARANCE exposes its 5 gate tools through the Atlassian MCP server (`clearance-mcp-server`).
+
+- **Endpoint (per installation):** `https://mcp.atlassian.com/forge/2bbf50aa-a1ea-4857-ba98-edeea3524e13`. This is a remote MCP client endpoint that uses OAuth 2.1. The user picks the site during sign-in.
+- **Activation (required, off by default):** a site administrator opens Atlassian Administration > Apps > Sites > `<site>` > Connected apps, selects the app, and enables its tools.
+- **Tools:**
+  - `check-release-clearance` (read): full 6-control evaluation, Confluence v2 verification, and drift check.
+  - `trace-context-graph` (read): Teamwork Graph plus verified Jira and Confluence links.
+  - `record-audit-attestation` (write): appends a sealed record to the Forge SQL ledger.
+  - `generate-compliance-dossier` (write): creates or updates the Confluence Audit Dossier.
+  - `list-project-readiness` (read): readiness for recent issues and ledger chain verification.
+
+See [JUDGES_GUIDE.md](./JUDGES_GUIDE.md) section 7 for a client configuration example.
 
 ---
 
@@ -110,3 +129,7 @@ forge register          # Registers your app ID in manifest.yml
 forge deploy -e production
 forge install -e production   # Install on Jira & Confluence
 ```
+
+---
+
+License: MIT

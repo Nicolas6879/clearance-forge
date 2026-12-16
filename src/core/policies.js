@@ -107,11 +107,13 @@ export function resolvePolicyPack(packId) {
   return POLICY_PACKS[key] || POLICY_PACKS[DEFAULT_POLICY_PACK];
 }
 
-const APPROVAL_SIGNAL_RE = /\b(approved|lgtm|sign[- ]?off|signed off|clearance granted|peer reviewed|qa passed|verified for release|aprobado|visto bueno)\b/i;
+const APPROVAL_SIGNAL_RE = /\b(approv(?:ed|e|es|ing)|lgtm|sign[- ]?off|signed off|clearance granted|peer reviewed|qa passed|verified for release|aprobado|visto bueno)\b/i;
 const REJECTION_SIGNAL_RE = /\b(reject(?:ed|s|ing)?|not approved|unapproved|disapproved|denied|deny|do not (?:ship|merge|release|approve)|changes requested|block(?:ed|ing)? release|rechazad[oa]|rechazo|no aprobado)\b/i;
-const CONDITIONAL_OR_FAILURE_RE = /\b(not yet|not ready|hold(?:\s+off|\s+on|\s+the\s+release)?|needs? work|wait(?:\s+until|\s*,|\s+a|\s*$)|still broken|broken|blocked|blockers?|issues?\s+remain|problems?\s+remain|concerns?\s+remain|untested|tests?\s+(?:are\s+|is\s+)?(?:red|fail(?:ing|ed|s)?)|ci\s+(?:is\s+)?(?:red|fail(?:ing|ed|s)?)|pending|cannot|can['’]?t|if\b|unless\b|until\b|assuming\b|provided\b|after\s+fixing|after\s+resolving|before\s+(?:shipping|merging|releasing)|(?:rollback|backout|spec|sop|plan|tests?|qa|uat|evidence)\s+(?:is|are)?\s*(?:missing|absent|incomplete|unavailable|needed|required)|(?:haven['’]?t|have\s+not|didn['’]?t|did\s+not)\s+\w+|actually,?\s*wait|just\s+kidding|kidding|joking|\bjk\b|sarcasm|nevermind|never\s+mind|nope|nah|please\s+revert|\brevert\b\s*\.?$|sql\s+injection|vulnerability|todav[ií]a no|a[uú]n no|solo\s+si|hasta\s+que|(?:las\s+)?pruebas?\s+(?:fallan|fallando|fallaron|no\s+pasan|no\s+pasaron)|sin\s+probar|bloquead[oa]|(?:falta|faltan)\s+(?:el\s+|la\s+|los\s+)?(?:rollback|plan|pruebas?|spec|aprobaci[oó]n))\b/i;
+// Withdrawal / revocation / explicit no-go: a reviewer who retracts or blocks REJECTS (revokes any earlier approval)
+const REVOCATION_SIGNAL_RE = /\b(?:(?:i\s+)?withdraw(?:\s+my)?\s+approval|(?:my\s+)?approval\s+(?:is\s+)?(?:withdrawn|revoked|rescinded|retracted)|(?:i\s+)?(?:don['’]?t|do\s+not|can['’]?t|cannot|won['’]?t|will\s+not)\s+approve|(?:please\s+)?don['’]?t\s+(?:ship|merge|release|deploy|go\s+live)|do\s+not\s+(?:ship|merge|release|deploy|go\s+live)|no[- ]go|not\s+good\s+to\s+go|(?:i\s+)?blocking\s+this|(?:i\s+)?block\s+this|no\s+aprobo|no\s+apruebo)\b|(?<![\w+-])-1(?![\d.])/i;
+const CONDITIONAL_OR_FAILURE_RE =/\b(not yet|not ready|hold(?:\s+off|\s+on|\s+the\s+release)?|needs? work|wait(?:\s+until|\s*,|\s+a|\s*$)|still broken|broken|blocked|blockers?|issues?\s+remain|problems?\s+remain|concerns?\s+remain|untested|tests?\s+(?:are\s+|is\s+)?(?:red|fail(?:ing|ed|s)?)|ci\s+(?:is\s+)?(?:red|fail(?:ing|ed|s)?)|pending|cannot|can['’]?t|if\b|unless\b|until\b|assuming\b|provided\b|after\s+fixing|after\s+resolving|before\s+(?:shipping|merging|releasing)|(?:rollback|backout|spec|sop|plan|tests?|qa|uat|evidence)\s+(?:is|are)?\s*(?:missing|absent|incomplete|unavailable|needed|required)|(?:haven['’]?t|have\s+not|didn['’]?t|did\s+not)\s+\w+|actually,?\s*wait|just\s+kidding|kidding|joking|\bjk\b|sarcasm|nevermind|never\s+mind|nope|nah|please\s+revert|\brevert\b\s*\.?$|sql\s+injection|vulnerability|todav[ií]a no|a[uú]n no|solo\s+si|hasta\s+que|(?:las\s+)?pruebas?\s+(?:fallan|fallando|fallaron|no\s+pasan|no\s+pasaron)|sin\s+probar|bloquead[oa]|(?:falta|faltan)\s+(?:el\s+|la\s+|los\s+)?(?:rollback|plan|pruebas?|spec|aprobaci[oó]n))\b/i;
 const QUESTION_CLAUSE_RE = /\?\s*$|^(?:is|was|has|have|are|were|can|could|should|would|did|does|do|will|anybody|anyone|alguien)\b/i;
-const BENIGN_CLEAR_PHRASE_RE = /\b(no\s+(?:open\s+|remaining\s+)?(?:blockers?|issues?|concerns?|objections?|problems?|regressions?|errors?|defects?|failures?)|zero\s+(?:open\s+)?(?:blockers?|issues?|errors?|regressions?|failures?)|without\s+(?:any\s+)?(?:issues?|errors?|blockers?|objections?)|tests?\s+(?:are\s+|is\s+)?not\s+fail(?:ing|ed)|not\s+broken|sin\s+(?:objeciones?|bloqueadores?|problemas?|errores?))\b/gi;
+const BENIGN_CLEAR_PHRASE_RE = /\b(no\s+(?:open\s+|remaining\s+)?(?:blockers?|issues?|concerns?|objections?|problems?|regressions?|errors?|defects?|failures?|findings?)|zero\s+(?:open\s+)?(?:blockers?|issues?|errors?|regressions?|failures?|findings?)|without\s+(?:any\s+)?(?:issues?|errors?|blockers?|objections?)|tests?\s+(?:are\s+|is\s+)?not\s+fail(?:ing|ed)|not\s+broken|sin\s+(?:objeciones?|bloqueadores?|problemas?|errores?))\b/gi;
 const CONTRAST_SPLIT_RE = /\b(?:but|however|although|except|pero|sin embargo|aunque)\b/i;
 const ROLLBACK_SIGNAL_RE = /\b(rollback|roll[- ]?back|revert plan|revert\s+\w+|backout|back[- ]?out|fallback plan|feature flag off|reversi[oó]n|plan de contingencia|restore snapshot|reflash)\b/i;
 const TEST_SIGNAL_RE = /\b(test(?:s|ed|ing)?\s+(?:pass(?:ed|ing)?|green|verified|complete[d]?)|qa (?:verified|passed)|uat (?:signed|passed|verified)|ci green|regression pass(?:ed)?|unit tests? pass(?:ed)?|integration tests? pass(?:ed)?|iq\/oq\/pq|validation (?:protocol|passed)|pruebas aprobadas)\b/i;
@@ -162,8 +164,12 @@ function hasSubstantiveWords(clause, minUniqueWords = 2) {
  * Evaluates whether text contains a genuine affirmative signal that is NOT negated
  * in its clause and NOT contradicted by an explicit anti-evidence statement.
  */
+// Benign phrases that CONTAIN negation-looking words but actually report success ("no test failures",
+// "no failing tests", "earlier failed tests were fixed"). Removed before negation checks run.
+const BENIGN_EVIDENCE_PHRASE_RE = /\b(?:(?:earlier|previously|initially|originally)\s+)?(?:failed|failing)\s+(?:tests?|checks?)\s+(?:were|was|have\s+been|has\s+been|had\s+been)\s+(?:now\s+)?fixed\b|\b(?:no|zero|0)\s+(?:(?:test|ci|qa|uat|regression)\s+)?failures?\b|\bno\s+failing\s+(?:tests?|checks?)\b|\bfixed\b/gi;
+
 export function evaluateSignalEvidence(text, signalRe, negatedOverrideRe = null, { minUniqueWords = 2 } = {}) {
-  const raw = String(text || "");
+  const raw = String(text || "").replace(BENIGN_EVIDENCE_PHRASE_RE, " ");
   if (!raw.trim()) return { matched: false, negated: false, matchedClause: null };
 
   const clauses = splitClauses(raw);
@@ -198,21 +204,27 @@ const NEGATIVE_EMOJI_RE = /[👎❌🚫⛔❗]/u;
 // Anything outside this whitelist (conditions, caveats, "once CI is green", "except CVE",
 // "sandbox only", "waiting on legal", "Sike", etc.) FAILS CLOSED (never returns APPROVED)!
 const ALLOWED_APPROVAL_FRAGMENTS = [
-  /\b(?:peer\s+reviewed|code\s+reviewed|security\s+reviewed|reviewed|checked|verified)\b/gi,
-  /\b(?:approved|lgtm|sign[- ]?off|signed\s+off|clearance\s+granted|aprobado|visto\s+bueno)\b/gi,
+  // Longer / idiomatic phrases FIRST so shorter fragments (e.g. "to ship") cannot consume their words ("ready to ship")
+  /\b(?:ready\s+(?:to|for)\s+(?:ship|release|deploy|merge|production|prod)|ship\s+it|good\s+to\s+go|looks\s+good(?:\s+to\s+me)?|looks\s+great|all\s+good|all\s+clear|great\s+job|nice\s+job|good\s+job|meets\s+(?:all\s+)?(?:the\s+)?(?:[\w-]+\s+)?requirements|tests?\s+pass(?:es|ed)?|rollback\s+(?:verified|checked|reviewed|confirmed|section|plan)|security\s+review\s+(?:complete[d]?|done)|review\s+complete[d]?|on\s+\d{4}-\d{2}-\d{2}|(?:in|on|for)\s+(?:staging|qa|uat|sandbox|test|testing)|(?:verified|tested)\s+in\s+(?:staging|qa|uat|prod|production|test|testing|sandbox))\b/gi,
   /\b(?:for|to)\s+(?:the\s+)?(?:(?:production|prod)\s+(?:release|deployment|deploy)|production|prod|release|deployment|deploy|merge|ship|shipping|go[- ]?live)(?:\s+v?\d+(?:\.\d+)*)?\b/gi,
+  /\b(?:approv(?:ed|e|es|ing)|lgtm|sign[- ]?off|signed\s+off|clearance\s+granted|aprobado|visto\s+bueno)\b/gi,
+  /\b(?:peer\s+reviewed|code\s+reviewed|security\s+reviewed|reviewed|checked|verified|tested)\b/gi,
+  /\b(?:from\s+(?:qa|uat|security|compliance|ciso)|by\s+(?:the\s+)?(?:myself|security|qa|release\s+board|change\s+board|ciso|cab)|i|this\s+(?:change|release|pr|ticket)|change|release|compliance|sop(?![-\w]))\b/gi,
+  /\+1\b/g,
+  /\b(?:Regards|Thanks|Cheers|Gracias),?\s+[A-Z][a-z]{1,30}\b/g,
   /\b(?:production|prod)\s+(?:release|deployment|deploy)(?:\s+v?\d+(?:\.\d+)*)?\b/gi,
   /\bper\s+(?:sop|spec|rfc|adr|doc|ticket)[-\s]?[a-z0-9._-]+\b/gi,
-  /\b(?:with\s+|without\s+)?(?:no|zero)\s+(?:open\s+|remaining\s+|known\s+)?(?:blockers?|issues?|concerns?|objections?|problems?|regressions?|errors?|defects?|failures?)\b/gi,
+  /\b(?:with\s+|without\s+)?(?:no|zero)\s+(?:open\s+|remaining\s+|known\s+)?(?:blockers?|issues?|concerns?|objections?|problems?|regressions?|errors?|defects?|failures?|findings?)\b/gi,
   /\bwithout\s+(?:any\s+)?(?:blockers?|issues?|concerns?|objections?|problems?|errors?)\b/gi,
   /\bafter\s+(?:uat|qa|ci|regression|tests?|testing|verification)\s+(?:passed|verified|signed|green|completed)\b/gi,
   /\b(?:all\s+)?(?:tests?|ci|qa|uat|regression|checks?)\s+(?:are\s+|is\s+)?(?:passing|passed|green|verified|signed|clean|ok|not\s+failing)\b/gi,
   /\b(?:not\s+broken|ready\s+(?:to|for)\s+(?:ship|release|deploy|merge|production|prod)|ship\s+it|good\s+to\s+go|looks\s+good(?:\s+to\s+me)?)\b/gi,
   /\b(?:by\s+(?:myself|security|qa|release\s+board|change\s+board|ciso))\b/gi,
-  /\b(?:clean|merged|great\s+work(?:\s+team)?|nice\s+work(?:\s+team)?|thanks(?:\s+team)?|thank\s+you|cheers|team|found)\b/gi,
+  /\b(?:clean|merged|great\s+work(?:\s+team)?|nice\s+work(?:\s+team)?|thanks(?:\s+team)?|thank\s+you|cheers|gracias|regards|team|found)\b/gi,
   /\b(?:para\s+producci[oó]n|sin\s+(?:bloqueadores?|objeciones?|problemas?|errores?)|pruebas?\s+aprobadas?|listo\s+para\s+producci[oó]n)\b/gi,
   /\b(?:and|y|con|with|the|ok|yes|si|sí)\b/gi
 ];
+// NOTE: the list above is applied in order; idiomatic multi-word fragments come first on purpose.
 
 /**
  * STRICT WHITELIST review comment classifier ("APPROVED" | "REJECTED" | "NEUTRAL"):
@@ -236,6 +248,9 @@ export function classifyReviewComment(commentText) {
 
   // 1. Explicit rejection anywhere in the comment immediately yields REJECTED
   if (REJECTION_SIGNAL_RE.test(normalized)) return "REJECTED";
+
+  // 1b. Revocation / withdrawal / no-go (even without an approval token) -> REJECTED
+  if (REVOCATION_SIGNAL_RE.test(normalized)) return "REJECTED";
 
   // 2. Questions or conditional/failure markers can NEVER approve
   const rawClauses = raw

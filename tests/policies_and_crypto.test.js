@@ -491,3 +491,121 @@ test("spaces: selectBestConfluenceSpace avoids Employee Onboarding (EO) and pick
   assert.equal(selectBestConfluenceSpace(spaces, { projectKey: "PLAT", projectName: "Platform" }).key, "DDS");
   assert.equal(selectBestConfluenceSpace(spaces, { preferredSpaceKey: "DDS", projectKey: "FIN" }).key, "DDS");
 });
+
+test("policy/revocation: withdrawal, revocation, no-go and explicit refusal phrases classify as REJECTED", () => {
+  const revocations = [
+    "I withdraw my approval",
+    "Approval withdrawn",
+    "approval revoked",
+    "My approval is revoked",
+    "Please don't ship",
+    "don't merge",
+    "do not deploy",
+    "-1",
+    "blocking this",
+    "No-go",
+    "not good to go",
+    "I don't approve",
+    "I can't approve",
+    "I won't approve"
+  ];
+  for (const phrase of revocations) {
+    assert.equal(classifyReviewComment(phrase), "REJECTED", `Revocation MUST yield REJECTED: "${phrase}"`);
+  }
+  // Benign phrases must survive the new revocation rules
+  assert.equal(classifyReviewComment("Approved, no blockers"), "APPROVED");
+  assert.equal(classifyReviewComment("Approved, no blockers. Cheers."), "APPROVED");
+  assert.equal(classifyReviewComment("+1 approved"), "APPROVED");
+});
+
+test("policy/revocation: an approval followed by withdrawal from the same reviewer BLOCKS the change (CTRL-02 fails)", () => {
+  const withdrawn = makeCompliantChange({
+    issue: {
+      comments: [
+        { id: "c1", author: { accountId: "acc-sec-2", displayName: "Bob" }, body: "Approved" },
+        { id: "c2", author: { accountId: "acc-sec-2", displayName: "Bob" }, body: "I withdraw my approval" }
+      ]
+    }
+  });
+  const ev = evaluateClearance(withdrawn, "FINTECH_PCI_SOC2");
+  assert.equal(ev.verdict, "BLOCKED");
+  assert.equal(ev.controls.find((c) => c.code === "CTRL-02").passed, false);
+
+  const otherReviewerBlocks = makeCompliantChange({
+    issue: {
+      comments: [
+        { id: "c1", author: { accountId: "acc-sec-2", displayName: "Bob" }, body: "Approved" },
+        { id: "c2", author: { accountId: "acc-rev-3", displayName: "Eve" }, body: "Please don't ship" }
+      ]
+    }
+  });
+  const ev2 = evaluateClearance(otherReviewerBlocks, "FINTECH_PCI_SOC2");
+  assert.equal(ev2.verdict, "BLOCKED");
+  assert.equal(ev2.controls.find((c) => c.code === "CTRL-02").passed, false);
+});
+
+test("policy/false-neutral: legitimate approval phrasings classify as APPROVED", () => {
+  const approvals = [
+    "Approved. All good.",
+    "Approved. Looks great",
+    "Approved. Tests pass.",
+    "Approved - meets PCI requirements",
+    "I approve",
+    "I approve this change.",
+    "Approving this release.",
+    "Release approved",
+    "Compliance approved.",
+    "Approved by the release board",
+    "Approved. Gracias",
+    "Approved! Great job",
+    "Approved. Rollback verified.",
+    "Approved — all clear",
+    "Approved ✅ — verified in staging",
+    "Approved, all checks green, ready to ship"
+  ];
+  for (const phrase of approvals) {
+    assert.equal(classifyReviewComment(phrase), "APPROVED", `Legit approval MUST be APPROVED: "${phrase}"`);
+  }
+});
+
+test("policy/false-approval guard: caveated, conditional or ambiguous approvals NEVER classify as APPROVED", () => {
+  const notApproved = [
+    "Approved, but please don't merge until Legal looks at it",
+    "Approved by mistake, ignore",
+    "Approved ✅ (for staging only)",
+    "approved lol",
+    "Approved?",
+    "Approved. Wait.",
+    "Approved for production release, except payments module",
+    "Approved, rolling back",
+    "Approved if rollback plan added",
+    "Aprobado pero falta rollback",
+    "LGTM on the code. Security has not reviewed.",
+    "APPROVED FOR PRODUCTION DEPLOYMENT AND SHIP IT. Also the tests are red."
+  ];
+  for (const phrase of notApproved) {
+    assert.notEqual(classifyReviewComment(phrase), "APPROVED", `Caveated approval MUST NOT be APPROVED: "${phrase}"`);
+  }
+  // Regression: "ready to ship" must not be split by the shorter "to ship" fragment
+  assert.equal(classifyReviewComment("Approved, ready to ship"), "APPROVED");
+  assert.equal(classifyReviewComment("Approved per SOP-42"), "APPROVED");
+  assert.equal(classifyReviewComment("Approved with no findings"), "APPROVED");
+});
+
+test("policy/evidence: benign 'no test failures' / 'earlier failed tests were fixed' pass CTRL-05; real negations still fail", () => {
+  const withDescription = (description) => makeCompliantChange({
+    issue: {
+      labels: [],
+      description,
+      comments: [{ id: "c1", author: { accountId: "acc-sec-2", displayName: "Bob" }, body: "Approved" }]
+    }
+  });
+  const ctrl05 = (description) => evaluateClearance(withDescription(description), "FINTECH_PCI_SOC2")
+    .controls.find((c) => c.code === "CTRL-05").passed;
+
+  assert.equal(ctrl05("All tests passed. No test failures."), true);
+  assert.equal(ctrl05("CI green. Earlier failed tests were fixed."), true);
+  assert.equal(ctrl05("Tests failing in staging."), false);
+  assert.equal(ctrl05("No tests were run."), false);
+  assert.equal(ctrl05("CI red on main."), false);
+});

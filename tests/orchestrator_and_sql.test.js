@@ -11,6 +11,7 @@ import {
   validateReleaseTransition
 } from "../src/services/orchestrator.js";
 import { appendAttestation, getOrCreateSitePqKeypair, getProjectLedger } from "../src/services/ledger.js";
+import { extractActor, resolveActionTarget } from "../src/index.js";
 
 /**
  * Deterministic in-memory Forge SQL mock enforcing:
@@ -47,6 +48,12 @@ function createMockSql() {
           const q = query.replace(/\s+/g, " ").trim().toUpperCase();
           if (q.startsWith("CREATE TABLE")) {
             throw new Error("SQL_POLICY_VIOLATION: DDL must use sql.executeDDL(), not sql.prepare()");
+          }
+          if (q.startsWith("DELETE FROM CLEARANCE_SITE_KEYS")) {
+            const [delKeyId, delPubKey] = params;
+            const cur = siteKeys.get(delKeyId);
+            if (cur && cur.pqc_public_key === delPubKey) siteKeys.delete(delKeyId);
+            return { rows: [] };
           }
 
           if (q.includes("FROM CLEARANCE_SITE_KEYS WHERE KEY_ID = ?")) {
@@ -722,6 +729,103 @@ test("security/P1: getOrCreateSitePqKeypair never falls back to ephemeral key wh
   const kp2 = await getOrCreateSitePqKeypair(workingStore, sql);
   assert.equal(kp1.publicKeyB64, kp2.publicKeyB64);
   assert.equal(sql._state.siteKeys.size, 1);
+});
+
+test("ledger/P1: secret write failure rolls back the SQL anchor row, and a second attempt succeeds", async () => {
+  const sql = createMockSql();
+  const mem = new Map();
+  let failNextSetSecret = true;
+  const flakyStore = {
+    async getSecret(k) { return mem.get(k) || null; },
+    async setSecret(k, v) {
+      if (failNextSetSecret) {
+        failNextSetSecret = false;
+        throw new Error("Forge secret write outage");
+      }
+      mem.set(k, v);
+    },
+    async get(k) { return mem.get(k) || null; },
+    async set(k, v) { mem.set(k, v); }
+  };
+  await assert.rejects(
+    () => getOrCreateSitePqKeypair(flakyStore, sql),
+    /PQC_KEYSTORE_UNAVAILABLE/
+  );
+  assert.equal(sql._state.siteKeys.size, 0, "Orphan SQL anchor row MUST be deleted after secret write failure");
+
+  const kp = await getOrCreateSitePqKeypair(flakyStore, sql);
+  assert.equal(sql._state.siteKeys.size, 1, "Second attempt MUST anchor a fresh key");
+  assert.ok(kp.publicKeyB64);
+  const again = await getOrCreateSitePqKeypair(flakyStore, sql);
+  assert.equal(again.publicKeyB64, kp.publicKeyB64);
+});
+
+test("ledger/P1: anchor present in SQL but secret missing after retries reports PQC_KEYSTORE_ORPHANED_ANCHOR", async () => {
+  const sql = createMockSql();
+  sql._state.siteKeys.set("site-primary-v1", {
+    key_id: "site-primary-v1",
+    pqc_algorithm: "ML-DSA-65",
+    pqc_public_key: "ZmFrZS1wdWJsaWMta2V5",
+    key_fingerprint: "0".repeat(64),
+    created_at: "2026-12-01T00:00:00.000Z"
+  });
+  const emptyStore = {
+    async getSecret() { return null; },
+    async setSecret() {},
+    async get() { return null; },
+    async set() {}
+  };
+  await assert.rejects(
+    () => getOrCreateSitePqKeypair(emptyStore, sql),
+    /PQC_KEYSTORE_ORPHANED_ANCHOR[\s\S]*Recovery/
+  );
+});
+
+test("gate/P1: validateReleaseTransition blocks a CONDITIONAL sealed record (only APPROVED passes)", async () => {
+  const sql = createMockSql();
+  const db = makeIssuesFixture();
+  const forgeApi = createMockForgeApi(db, { twgEnabled: false, isProjectAdmin: true });
+  const ev = await evaluateIssueWithLedger("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
+  await appendAttestation(
+    {
+      issueKey: "FIN-10",
+      projectKey: "FIN",
+      policyPack: "FINTECH_PCI_SOC2",
+      score: 70,
+      verdict: "CONDITIONAL",
+      evidenceHash: ev.evidenceHash,
+      attestedBy: "u-sec",
+      rationale: "Conditional seal under test"
+    },
+    sql
+  );
+  const gate = await validateReleaseTransition("FIN-10", { cloudId: "cloud-1", forgeApi, sqlClient: sql });
+  assert.deepEqual(Object.keys(gate).sort(), ["errorMessage", "result"], "Gate MUST return only result and errorMessage");
+  assert.equal(gate.result, false);
+  assert.equal(
+    gate.errorMessage,
+    "CLEARANCE Gate BLOCKED transition on FIN-10: sealed record #1 is CONDITIONAL (70/80). Resolve open controls and seal an APPROVED attestation."
+  );
+});
+
+test("actions/P1: Rovo action identity and issueKey come from deterministic context (payload.context), not LLM inputs", () => {
+  assert.equal(extractActor({}, { accountId: "acc-invoker" }), "acc-invoker");
+  assert.equal(extractActor({ context: { accountId: "acc-ctx" } }), "acc-ctx");
+  assert.equal(extractActor({ principal: { accountId: "acc-principal" } }), "acc-principal");
+  assert.equal(extractActor({}), "rovo-agent-actor");
+
+  const target = resolveActionTarget(
+    { issueKey: "FIN-99", projectKey: "ZZZ", context: { cloudId: "cloud-9", jira: { issueKey: "FIN-10", projectKey: "FIN" } } },
+    { accountId: "acc-invoker" }
+  );
+  assert.equal(target.issueKey, "FIN-10", "Deterministic Jira context MUST win over LLM-dictated issueKey");
+  assert.equal(target.projectKey, "FIN");
+  assert.equal(target.cloudId, "cloud-9");
+  assert.equal(target.actor, "acc-invoker");
+
+  const fallback = resolveActionTarget({ issueKey: "FIN-7" });
+  assert.equal(fallback.issueKey, "FIN-7", "Single-event (legacy) calls still read inputs.issueKey");
+  assert.equal(fallback.actor, "rovo-agent-actor");
 });
 
 test("security/P1: validateReleaseTransition fails CLOSED when Forge SQL ledger is unavailable (never hides drift as Unsealed)", async () => {

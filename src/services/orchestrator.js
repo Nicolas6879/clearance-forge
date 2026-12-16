@@ -453,7 +453,21 @@ export async function validateReleaseTransition(
       };
     }
     const sealedVerdict = report.latestAttestation.verdict;
+    const sealedSeq = report.latestAttestation.seq_num ?? report.latestAttestation.id;
+    if (sealedVerdict === "CONDITIONAL") {
+      // Gate passes ONLY APPROVED seals (or explicitly enabled admin exceptions); CONDITIONAL never passes.
+      return {
+        result: false,
+        errorMessage: `CLEARANCE Gate BLOCKED transition on ${cleanKey}: sealed record #${sealedSeq} is CONDITIONAL (${report.latestAttestation.score}/${report.evaluation.minApprovalScore}). Resolve open controls and seal an APPROVED attestation.`
+      };
+    }
     const isException = sealedVerdict === "NON_COMPLIANT_EXCEPTION" || sealedVerdict === "WAIVER_SEALED";
+    if (!isException && sealedVerdict !== "APPROVED") {
+      return {
+        result: false,
+        errorMessage: `CLEARANCE Gate BLOCKED transition on ${cleanKey}: sealed record #${sealedSeq} has unrecognized verdict "${sealedVerdict}". Seal an APPROVED attestation.`
+      };
+    }
     if (isException && !report.projectSettings?.allowAdminException) {
       return {
         result: false,
